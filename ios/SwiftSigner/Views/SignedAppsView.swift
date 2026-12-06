@@ -168,14 +168,14 @@ private struct SignedAppGlassCard: View {
                     HStack(spacing: 6) {
                         Text(item.appName)
                             .font(.headline)
-                            .foregroundStyle(isCleaned ? .secondary : .primary)
+                            .foregroundStyle(isCleaned ? Color.secondary : Color.primary)
                             .lineLimit(1)
                         Text("v\(item.version)")
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background((isCleaned ? Color.secondary : Color.blue).opacity(0.14))
-                            .foregroundStyle(isCleaned ? .secondary : .blue)
+                            .foregroundStyle(isCleaned ? Color.secondary : Color.blue)
                             .clipShape(Capsule())
                         if isCleaned {
                             Text("已清理")
@@ -183,7 +183,7 @@ private struct SignedAppGlassCard: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Color.secondary.opacity(0.16))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                                 .clipShape(Capsule())
                         }
                     }

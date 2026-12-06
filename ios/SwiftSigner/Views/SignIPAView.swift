@@ -300,7 +300,7 @@ struct SignIPAView: View {
                 systemImage: store.autoCleanIPAAfterInstall ? "checkmark.seal.fill" : "hand.draw.fill"
             )
             .font(.caption2)
-            .foregroundStyle(store.autoCleanIPAAfterInstall ? .cyan : .secondary)
+            .foregroundStyle(store.autoCleanIPAAfterInstall ? Color.cyan : Color.secondary)
         }
         .padding(18)
         .liquidGlassCard(cornerRadius: 22, tint: isIPADropTargeted ? .cyan : nil)
@@ -642,93 +642,121 @@ private struct ImportedIPARowView: View {
     let isCleaned: Bool
     let onTap: () -> Void
 
+    private var accentColor: Color {
+        isCleaned ? Color.secondary : Color.blue
+    }
+
+    private var rowFillColor: Color {
+        if isCleaned {
+            return Color.primary.opacity(0.025)
+        }
+        return isSelected ? Color.blue.opacity(0.11) : Color.primary.opacity(0.05)
+    }
+
+    private var rowBorderColor: Color {
+        (isSelected && !isCleaned) ? Color.blue.opacity(0.45) : Color.primary.opacity(0.06)
+    }
+
+    private var subtitleText: String {
+        if isCleaned {
+            return "已释放 \(item.formattedFileSize) · 记录已保留（\(item.bundleID)）"
+        }
+        return "\(item.formattedFileSize) · \(item.bundleID)"
+    }
+
+    private var a11yText: String {
+        if isCleaned {
+            return "\(item.appName)，版本 \(item.version)，安装包已自动清理，历史记录已保留"
+        }
+        return "\(item.appName)，版本 \(item.version)，体积 \(item.formattedFileSize)"
+    }
+
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 11) {
-                Image(systemName: isCleaned ? "archivebox" : "shippingbox.fill")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(isCleaned ? Color.secondary : Color.blue)
-                    .frame(width: 38, height: 38)
-                    .background(
-                        (isCleaned ? Color.secondary.opacity(0.12) : Color.blue.opacity(0.14)),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(item.appName)
-                            .font(.subheadline.weight(isCleaned ? .medium : .semibold))
-                            .foregroundStyle(isCleaned ? .secondary : .primary)
-                            .lineLimit(1)
-
-                        Text("v\(item.version)")
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((isCleaned ? Color.secondary : Color.blue).opacity(0.14))
-                            .foregroundStyle(isCleaned ? .secondary : .blue)
-                            .clipShape(Capsule())
-
-                        if isCleaned {
-                            Text("已自动清理")
-                                .font(.system(size: 10, weight: .semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.secondary.opacity(0.16))
-                                .foregroundStyle(.secondary)
-                                .clipShape(Capsule())
-                        }
-                    }
-
-                    Text(
-                        isCleaned
-                            ? "已释放 \(item.formattedFileSize) · 记录已保留（\(item.bundleID)）"
-                            : "\(item.formattedFileSize) · \(item.bundleID)"
-                    )
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if isCleaned {
-                    Image(systemName: "checkmark.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(isSelected ? .blue : .secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(
-                        isCleaned
-                            ? Color.primary.opacity(0.025)
-                            : (isSelected ? Color.blue.opacity(0.11) : Color.primary.opacity(0.05))
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        isSelected && !isCleaned ? Color.blue.opacity(0.45) : Color.primary.opacity(0.06),
-                        lineWidth: isSelected && !isCleaned ? 1.2 : 0.8
-                    )
-            )
-            .saturation(isCleaned ? 0 : 1)
-            .opacity(isCleaned ? 0.64 : 1.0)
-            .contentShape(Rectangle())
-            .hoverEffect(.highlight)
+            rowContent
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(
-            isCleaned
-                ? "\(item.appName)，版本 \(item.version)，安装包已自动清理，历史记录已保留"
-                : "\(item.appName)，版本 \(item.version)，体积 \(item.formattedFileSize)"
+        .accessibilityLabel(a11yText)
+    }
+
+    private var rowContent: some View {
+        HStack(spacing: 11) {
+            leadingIcon
+            middleInfo
+            Spacer(minLength: 4)
+            trailingIndicator
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(rowFillColor)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(rowBorderColor, lineWidth: (isSelected && !isCleaned) ? 1.2 : 0.8)
+        )
+        .saturation(isCleaned ? 0 : 1)
+        .opacity(isCleaned ? 0.64 : 1.0)
+        .contentShape(Rectangle())
+        .hoverEffect(.highlight)
+    }
+
+    private var leadingIcon: some View {
+        Image(systemName: isCleaned ? "archivebox" : "shippingbox.fill")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(accentColor)
+            .frame(width: 38, height: 38)
+            .background(
+                accentColor.opacity(isCleaned ? 0.12 : 0.14),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+    }
+
+    private var middleInfo: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(item.appName)
+                    .font(.subheadline.weight(isCleaned ? .medium : .semibold))
+                    .foregroundStyle(isCleaned ? Color.secondary : Color.primary)
+                    .lineLimit(1)
+
+                Text("v\(item.version)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(accentColor.opacity(0.14))
+                    .foregroundStyle(accentColor)
+                    .clipShape(Capsule())
+
+                if isCleaned {
+                    Text("已自动清理")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.16))
+                        .foregroundStyle(Color.secondary)
+                        .clipShape(Capsule())
+                }
+            }
+
+            Text(subtitleText)
+                .font(.caption2.monospaced())
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var trailingIndicator: some View {
+        if isCleaned {
+            Image(systemName: "checkmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(Color.secondary.opacity(0.7))
+        } else {
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(isSelected ? Color.blue : Color.secondary)
+        }
     }
 }
