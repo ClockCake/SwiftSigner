@@ -2,14 +2,23 @@ import Foundation
 import SwiftUI
 import UserNotifications
 
-/// 全局状态管理：负责证书导入（双源有效期比对 + Keychain 存密 + 到期通知）、IPA 签名流水线、OTA 中转与本地缓存管理
+/// 全局状态管理：负责证书导入（含网页预置证书自动免导入挂载、双源有效期比对、Keychain 存密）、外观主题、IPA 签名与 OTA 中转
 @MainActor
 final class SignerStore: ObservableObject {
     @Published var certificates: [CertificateProfile] = []
+    @Published var importedRecords: [ImportedIPARecord] = []
     @Published var signedRecords: [SignedIPARecord] = []
     @Published var selectedCertificateID: UUID?
+    @Published var selectedImportedIPAID: UUID?
 
-    /// 自有 HTTPS 后端地址（用于 App 内一键 OTA 安装）
+    /// 应用浅色 / 深色 / 跟随系统外观偏好
+    @Published var appearanceMode: AppearanceMode {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceModeKey)
+        }
+    }
+
+    /// 自有 HTTPS 后端地址（用于 App 内一键 OTA 安装，若有网页预置包会自动同步填入）
     @Published var relayServerURL: String {
         didSet {
             UserDefaults.standard.set(relayServerURL, forKey: Self.relayServerURLKey)
@@ -35,19 +44,54 @@ final class SignerStore: ObservableObject {
         }
     }
 
+    /// 安装后自动清理 IPA：应用安装完成后自动删除导入的原包及对应重签临时包，并在列表中保留历史记录且置灰显示
+    @Published var autoCleanIPAAfterInstall: Bool {
+        didSet {
+            UserDefaults.standard.set(autoCleanIPAAfterInstall, forKey: Self.autoCleanAfterInstallKey)
+            if autoCleanIPAAfterInstall {
+                resumePendingInstallMonitors()
+            }
+        }
+    }
+
+    /// 当前安装包是否携带网页在线重签时注入的预置证书
+    var hasEmbeddedWebCertificate: Bool {
+        BootstrapCertLoader.hasEmbeddedBundle
+    }
+
+    /// 仍保留本地安装包、可随时一键安装的已签应用数量（供导航栏角标使用）
+    var availableSignedPackageCount: Int {
+        signedRecords.filter { !isSignedIPACleaned($0) }.count
+    }
+
+    private struct PendingOTAInstallMonitor: Codable, Sendable {
+        let token: String
+        let signedRecordID: UUID
+        let sourceImportedID: UUID?
+        let createdAt: Date
+    }
+
+    private static let appearanceModeKey = "com.swiftsigner.settings.appearanceMode"
     private static let relayServerURLKey = "com.swiftsigner.settings.relayServerURL"
     private static let relayAppSecretKey = "com.swiftsigner.settings.relayAppSecret"
     private static let expiryNotifyKey = "com.swiftsigner.settings.enableExpiryNotifications"
+    private static let autoCleanAfterInstallKey = "com.swiftsigner.settings.autoCleanIPAAfterInstall"
+    private static let pendingInstallMonitorsKey = "com.swiftsigner.ota.pendingInstallMonitors"
+    private static let bootstrappedFingerprintKey = "com.swiftsigner.bootstrap.importedFingerprint"
+    private static let monitorRetentionSeconds: TimeInterval = 3600
 
-    /// 默认占位域名，部署后可替换为正式自有域名，用户也可在设置页随时覆盖
+    /// 默认占位域名，若通过网页端重签安装，启动时会自动替换为实际网页 HTTPS 域名
     static let defaultRelayServerURL = "https://sign.yourdomain.com"
 
     private let fileManager = FileManager.default
     private let signingService = SigningService()
     private let packager = IPAPackager()
     private let relayClient = OTARelayClient()
+    private var activeMonitorTasks: [String: Task<Void, Never>] = [:]
 
     init() {
+        let savedAppearance = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppearanceMode.system.rawValue
+        self.appearanceMode = AppearanceMode(rawValue: savedAppearance) ?? .system
         self.relayServerURL = UserDefaults.standard.string(forKey: Self.relayServerURLKey) ?? Self.defaultRelayServerURL
         self.relayAppSecret = UserDefaults.standard.string(forKey: Self.relayAppSecretKey) ?? ""
         if UserDefaults.standard.object(forKey: Self.expiryNotifyKey) == nil {
@@ -55,9 +99,12 @@ final class SignerStore: ObservableObject {
         } else {
             self.enableExpiryNotifications = UserDefaults.standard.bool(forKey: Self.expiryNotifyKey)
         }
+        self.autoCleanIPAAfterInstall = UserDefaults.standard.bool(forKey: Self.autoCleanAfterInstallKey)
 
         createDirectoriesIfNeeded()
         loadAll()
+        autoImportEmbeddedBootstrapIfNeeded()
+        resumePendingInstallMonitors()
     }
 
     // MARK: - 存储目录路径
@@ -70,6 +117,10 @@ final class SignerStore: ObservableObject {
         baseDirectory.appendingPathComponent("Certificates", isDirectory: true)
     }
 
+    var importedIPAsDirectory: URL {
+        baseDirectory.appendingPathComponent("ImportedIPAs", isDirectory: true)
+    }
+
     var signedIPAsDirectory: URL {
         baseDirectory.appendingPathComponent("SignedIPAs", isDirectory: true)
     }
@@ -78,13 +129,75 @@ final class SignerStore: ObservableObject {
         baseDirectory.appendingPathComponent("certificates.json")
     }
 
+    private var importedRecordsIndexURL: URL {
+        baseDirectory.appendingPathComponent("imported_records.json")
+    }
+
     private var recordsIndexURL: URL {
         baseDirectory.appendingPathComponent("signed_records.json")
     }
 
+    // MARK: - 网页预置证书自动免导入挂载
+
+    /// 首次启动时自动解密并导入网页端上传的那本签名证书，同时同步自有 HTTPS 域名与密钥
+    private func autoImportEmbeddedBootstrapIfNeeded() {
+        guard let pkg = try? BootstrapCertLoader.loadEmbeddedPackage() else {
+            return
+        }
+
+        // 自动同步网页端的真实 HTTPS 域名与中转密钥（若用户尚未手动修改过）
+        if let webURL = pkg.relayServerURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !webURL.isEmpty,
+           relayServerURL == Self.defaultRelayServerURL || relayServerURL.isEmpty {
+            relayServerURL = webURL
+        }
+        if let secret = pkg.relayAppSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !secret.isEmpty,
+           relayAppSecret.isEmpty {
+            relayAppSecret = secret
+        }
+
+        let importedFingerprint = UserDefaults.standard.string(forKey: Self.bootstrappedFingerprintKey)
+        guard importedFingerprint != pkg.fingerprint else {
+            return
+        }
+
+        do {
+            _ = try importCertificateFromRawData(
+                p12Data: pkg.p12Data,
+                provData: pkg.provisionData,
+                password: pkg.password,
+                customName: pkg.customName,
+                isBuiltInFromWeb: true,
+                skipIfDuplicateUUID: true
+            )
+            UserDefaults.standard.set(pkg.fingerprint, forKey: Self.bootstrappedFingerprintKey)
+        } catch {
+            // 若预置包异常，静默跳过不阻塞主界面启动
+        }
+    }
+
+    /// 手动恢复网页随包预置证书（供用户在误删默认证书后一键找回）
+    @discardableResult
+    func restoreEmbeddedBootstrapCertificate() throws -> CertificateProfile? {
+        guard let pkg = try BootstrapCertLoader.loadEmbeddedPackage() else {
+            return nil
+        }
+        let profile = try importCertificateFromRawData(
+            p12Data: pkg.p12Data,
+            provData: pkg.provisionData,
+            password: pkg.password,
+            customName: pkg.customName,
+            isBuiltInFromWeb: true,
+            skipIfDuplicateUUID: true
+        )
+        UserDefaults.standard.set(pkg.fingerprint, forKey: Self.bootstrappedFingerprintKey)
+        return profile
+    }
+
     // MARK: - 证书管理与双源有效期校验
 
-    /// 导入证书与描述文件，对比 X.509 NotAfter 与描述文件 ExpirationDate 取较早者，并将密码存入 Keychain
+    /// 从用户选择的文件导入证书与描述文件
     func importCertificate(
         p12URL: URL,
         provisionURL: URL,
@@ -101,11 +214,35 @@ final class SignerStore: ObservableObject {
         let p12Data = try Data(contentsOf: p12URL)
         let provData = try Data(contentsOf: provisionURL)
 
+        _ = try importCertificateFromRawData(
+            p12Data: p12Data,
+            provData: provData,
+            password: password,
+            customName: customName,
+            isBuiltInFromWeb: false,
+            skipIfDuplicateUUID: false
+        )
+    }
+
+    /// 内部通用导入核心：执行 OpenSSL X.509 与描述文件双源有效期比对、Keychain 密码隔离与持久化
+    private func importCertificateFromRawData(
+        p12Data: Data,
+        provData: Data,
+        password: String,
+        customName: String?,
+        isBuiltInFromWeb: Bool,
+        skipIfDuplicateUUID: Bool
+    ) throws -> CertificateProfile {
         // 1. 通过 OpenSSL 解析 P12 密码与 X.509 证书有效期（NotBefore / NotAfter）
         let p12Info = try PKCS12Inspector.inspect(p12Data: p12Data, password: password)
 
         // 2. 解析描述文件获取到期时间、团队信息与 Entitlements.application-identifier
         let provInfo = try ProvisionParser.parse(data: provData)
+
+        if skipIfDuplicateUUID, let existing = certificates.first(where: { $0.provisionUUID == provInfo.uuid }) {
+            selectedCertificateID = existing.id
+            return existing
+        }
 
         // 3. 取 .mobileprovision 到期时间与 .p12 X.509 NotAfter 的较早者作为最终有效到期时间
         let effectiveExpiration = min(provInfo.expirationDate, p12Info.notAfter)
@@ -145,11 +282,12 @@ final class SignerStore: ObservableObject {
             provisionExpirationDate: provInfo.expirationDate,
             certificateExpirationDate: p12Info.notAfter,
             expirationDate: effectiveExpiration,
-            importedAt: Date()
+            importedAt: Date(),
+            isBuiltInFromWeb: isBuiltInFromWeb
         )
 
         certificates.insert(profile, at: 0)
-        if selectedCertificateID == nil {
+        if selectedCertificateID == nil || isBuiltInFromWeb {
             selectedCertificateID = profile.id
         }
         saveAll()
@@ -157,6 +295,8 @@ final class SignerStore: ObservableObject {
         if enableExpiryNotifications {
             scheduleExpirationNotifications(for: profile)
         }
+
+        return profile
     }
 
     /// 删除证书，同步清理本地文件、Keychain 密码与待触发通知
@@ -173,16 +313,133 @@ final class SignerStore: ObservableObject {
         saveAll()
     }
 
+    // MARK: - 源 IPA 导入库管理（支持左滑删除与安装后自动清理置灰）
+
+    func localImportedIPAURL(for record: ImportedIPARecord) -> URL {
+        importedIPAsDirectory.appendingPathComponent(record.localFileName)
+    }
+
+    /// 判断某条导入的源 IPA 是否已清理包体（UI 置灰显示，仅保留记录）
+    func isImportedIPACleaned(_ record: ImportedIPARecord) -> Bool {
+        record.isFileCleaned || !fileManager.fileExists(atPath: localImportedIPAURL(for: record).path)
+    }
+
+    /// 判断某条已签名 IPA 是否已清理包体
+    func isSignedIPACleaned(_ record: SignedIPARecord) -> Bool {
+        record.isFileCleaned || !fileManager.fileExists(atPath: localIPAURL(for: record).path)
+    }
+
+    /// 将外部选择、拖拽或系统“用其他应用打开”传入的 .ipa 落盘导入至源 IPA 列表
+    @discardableResult
+    func importSourceIPA(from ipaURL: URL) async throws -> ImportedIPARecord {
+        let access = ipaURL.startAccessingSecurityScopedResource()
+        defer {
+            if access { ipaURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let tempIPAURL = fileManager.temporaryDirectory.appendingPathComponent("import_stage_\(UUID().uuidString).ipa")
+        defer {
+            try? fileManager.removeItem(at: tempIPAURL)
+        }
+        try fileManager.copyItem(at: ipaURL, to: tempIPAURL)
+
+        // 若文件来自系统分享写入沙盒 Documents/Inbox 目录，拷贝完成后顺手移除 Inbox 副本避免双份占用
+        let inboxDirPath = baseDirectory.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
+        if ipaURL.standardizedFileURL.path.hasPrefix(inboxDirPath + "/") {
+            try? fileManager.removeItem(at: ipaURL)
+        }
+
+        let attrs = try? fileManager.attributesOfItem(atPath: tempIPAURL.path)
+        let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        let originalName = ipaURL.lastPathComponent
+
+        let packagerRef = self.packager
+        let meta = try await Task.detached(priority: .userInitiated) {
+            try packagerRef.peekIPAMetadata(at: tempIPAURL)
+        }.value
+
+        try fileManager.createDirectory(at: importedIPAsDirectory, withIntermediateDirectories: true)
+
+        // 若已存在同包名、同版本、同文件名的记录：
+        // - 文件仍在磁盘：直接复用并置顶选中，避免重复占用空间
+        // - 之前已被自动清理置灰：直接将新文件补回原记录并恢复高亮可用状态
+        if let existingIndex = importedRecords.firstIndex(where: {
+            $0.bundleID == meta.bundleID
+                && $0.version == meta.shortVersion
+                && $0.originalFileName == originalName
+        }) {
+            var existing = importedRecords[existingIndex]
+            if isImportedIPACleaned(existing) {
+                let restoredName = "imported_\(existing.id.uuidString).ipa"
+                let destinationURL = importedIPAsDirectory.appendingPathComponent(restoredName)
+                if fileManager.fileExists(atPath: destinationURL.path) {
+                    try? fileManager.removeItem(at: destinationURL)
+                }
+                try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
+                existing.localFileName = restoredName
+                existing.fileSize = fileSize
+                existing.isFileCleaned = false
+                existing.cleanedAt = nil
+            }
+            existing.appName = meta.appName
+            existing.buildVersion = meta.buildVersion
+            existing.hasWatchApp = meta.hasWatchApp
+            existing.hasPlugIns = meta.hasPlugIns
+            existing.importedAt = Date()
+
+            importedRecords.remove(at: existingIndex)
+            importedRecords.insert(existing, at: 0)
+            selectedImportedIPAID = existing.id
+            saveAll()
+            return existing
+        }
+
+        let recordID = UUID()
+        let localName = "imported_\(recordID.uuidString).ipa"
+        let destinationURL = importedIPAsDirectory.appendingPathComponent(localName)
+        try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
+
+        let record = ImportedIPARecord(
+            id: recordID,
+            originalFileName: originalName,
+            localFileName: localName,
+            appName: meta.appName,
+            bundleID: meta.bundleID,
+            version: meta.shortVersion,
+            buildVersion: meta.buildVersion,
+            hasWatchApp: meta.hasWatchApp,
+            hasPlugIns: meta.hasPlugIns,
+            fileSize: fileSize,
+            importedAt: Date(),
+            isFileCleaned: false,
+            cleanedAt: nil
+        )
+
+        importedRecords.insert(record, at: 0)
+        selectedImportedIPAID = record.id
+        saveAll()
+        return record
+    }
+
+    /// 手动删除导入记录（左滑删除时同时移除本地源包文件与列表记录）
+    func deleteImportedRecord(_ record: ImportedIPARecord) {
+        try? fileManager.removeItem(at: localImportedIPAURL(for: record))
+        importedRecords.removeAll { $0.id == record.id }
+        if selectedImportedIPAID == record.id {
+            selectedImportedIPAID = importedRecords.first(where: { !isImportedIPACleaned($0) })?.id
+        }
+        saveAll()
+    }
+
     // MARK: - IPA 预检与重签名
 
-    /// 预读取用户选择的 IPA 元数据（用于在签名页面展示原包名、原 Bundle ID、是否存在 Watch/PlugIns）
+    /// 预读取用户选择的 IPA 元数据
     func inspectIPA(at ipaURL: URL) async throws -> AppBundleMetadata {
         let access = ipaURL.startAccessingSecurityScopedResource()
         defer {
             if access { ipaURL.stopAccessingSecurityScopedResource() }
         }
 
-        // 先拷入临时沙盒路径避免跨线程失去安全作用域访问权
         let tempIPAURL = fileManager.temporaryDirectory.appendingPathComponent("inspect_\(UUID().uuidString).ipa")
         defer {
             try? fileManager.removeItem(at: tempIPAURL)
@@ -206,6 +463,7 @@ final class SignerStore: ObservableObject {
         removeWatchApp: Bool = true,
         removeExtensions: Bool = false,
         enableFileSharing: Bool = false,
+        sourceImportedID: UUID? = nil,
         progressHandler: (@Sendable (SigningStage, Double) -> Void)? = nil
     ) async throws -> SignedIPARecord {
         let ipaAccess = ipaURL.startAccessingSecurityScopedResource()
@@ -215,7 +473,6 @@ final class SignerStore: ObservableObject {
             if dylibAccess { dylibURL?.stopAccessingSecurityScopedResource() }
         }
 
-        // 将用户从文档选择器导入的文件复制到临时目录，保证后台线程安全读取
         let stageDir = fileManager.temporaryDirectory.appendingPathComponent("input_\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: stageDir, withIntermediateDirectories: true)
         defer {
@@ -246,7 +503,8 @@ final class SignerStore: ObservableObject {
             injectDylibURL: stagedDylibURL,
             removeWatchApp: removeWatchApp,
             removeExtensions: removeExtensions,
-            enableFileSharing: enableFileSharing
+            enableFileSharing: enableFileSharing,
+            sourceImportedID: sourceImportedID
         )
 
         let record = try await signingService.signIPA(
@@ -261,17 +519,15 @@ final class SignerStore: ObservableObject {
         return record
     }
 
-    // MARK: - 已签名应用管理与一键 OTA 安装
+    // MARK: - 已签名应用管理、一键 OTA 安装与安装完成自动清理
 
-    /// 获取已签名记录对应的本地 .ipa 文件路径
     func localIPAURL(for record: SignedIPARecord) -> URL {
         signedIPAsDirectory.appendingPathComponent(record.ipaFileName)
     }
 
-    /// 上传已签名的 IPA 至自有 HTTPS 后端并生成 itms-services:// 安装地址
-    func requestOTAInstallURL(for record: SignedIPARecord) async throws -> URL {
+    func prepareOTAInstallSession(for record: SignedIPARecord) async throws -> OTARelaySession {
         let fileURL = localIPAURL(for: record)
-        return try await relayClient.createInstallURL(
+        return try await relayClient.createInstallSession(
             ipaFileURL: fileURL,
             record: record,
             serverBaseURL: relayServerURL,
@@ -279,14 +535,172 @@ final class SignerStore: ObservableObject {
         )
     }
 
-    /// 删除单条已签名记录及对应 IPA 文件
+    func requestOTAInstallURL(for record: SignedIPARecord) async throws -> URL {
+        let session = try await prepareOTAInstallSession(for: record)
+        return session.installURL
+    }
+
+    /// 在系统成功唤起 itms-services:// 安装弹窗后注册安装状态监听，待包体下发完成后按开关自动清理本地 IPA 并置灰记录
+    func trackOTAInstallSession(_ session: OTARelaySession, for record: SignedIPARecord) {
+        guard let token = session.token, !token.isEmpty else {
+            return
+        }
+        var monitors = loadPendingInstallMonitors()
+        monitors.removeAll { $0.token == token }
+        let monitor = PendingOTAInstallMonitor(
+            token: token,
+            signedRecordID: record.id,
+            sourceImportedID: record.sourceImportedID,
+            createdAt: Date()
+        )
+        monitors.append(monitor)
+        savePendingInstallMonitors(monitors)
+        startPollingInstallMonitor(monitor)
+    }
+
+    /// 启动或切回前台时立即检查所有在途 OTA 安装任务是否已完成
+    func resumePendingInstallMonitors() {
+        let monitors = loadPendingInstallMonitors()
+        guard !monitors.isEmpty else { return }
+        for monitor in monitors {
+            Task {
+                await checkSingleInstallMonitorOnce(monitor)
+            }
+            startPollingInstallMonitor(monitor)
+        }
+    }
+
+    private func startPollingInstallMonitor(_ monitor: PendingOTAInstallMonitor) {
+        guard activeMonitorTasks[monitor.token] == nil else { return }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.activeMonitorTasks[monitor.token] = nil
+            }
+
+            // 最长轮询约 10 分钟；当用户在系统弹窗点“安装”且 iOS 下载完 IPA 后立即响应
+            for attempt in 0..<180 {
+                if Task.isCancelled { return }
+                let delaySeconds: UInt64 = attempt < 48 ? 2_500_000_000 : 5_000_000_000
+                try? await Task.sleep(nanoseconds: delaySeconds)
+                if Task.isCancelled { return }
+
+                let stillPending = self.loadPendingInstallMonitors().contains { $0.token == monitor.token }
+                guard stillPending else { return }
+
+                let finished = await self.checkSingleInstallMonitorOnce(monitor)
+                if finished {
+                    return
+                }
+            }
+        }
+        activeMonitorTasks[monitor.token] = task
+    }
+
+    @discardableResult
+    private func checkSingleInstallMonitorOnce(_ monitor: PendingOTAInstallMonitor) async -> Bool {
+        guard
+            let status = try? await relayClient.fetchInstallStatus(
+                token: monitor.token,
+                serverBaseURL: relayServerURL,
+                appSecret: relayAppSecret
+            )
+        else {
+            return false
+        }
+
+        if status.ipaDownloaded == true {
+            removePendingInstallMonitor(token: monitor.token)
+            // 预留短暂缓冲以确保系统桌面完成最终安装收尾
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if autoCleanIPAAfterInstall {
+                performPostInstallAutoClean(
+                    signedRecordID: monitor.signedRecordID,
+                    sourceImportedID: monitor.sourceImportedID
+                )
+            }
+            return true
+        }
+
+        // 若服务端明确反馈该 Token 已过期销毁且从未下载完成（例如用户在安装弹窗点了“取消”），结束监听且绝不误删本地包
+        if status.found == false {
+            removePendingInstallMonitor(token: monitor.token)
+            return true
+        }
+
+        return false
+    }
+
+    /// 执行安装完成后的本地包体自动删除，同时保留列表记录并将其置灰
+    private func performPostInstallAutoClean(signedRecordID: UUID, sourceImportedID: UUID?) {
+        let now = Date()
+        var mutated = false
+
+        withAnimation(.snappy(duration: 0.28)) {
+            if let sourceID = sourceImportedID,
+               let impIdx = importedRecords.firstIndex(where: { $0.id == sourceID }) {
+                try? fileManager.removeItem(at: localImportedIPAURL(for: importedRecords[impIdx]))
+                if !importedRecords[impIdx].isFileCleaned {
+                    importedRecords[impIdx].isFileCleaned = true
+                    importedRecords[impIdx].cleanedAt = now
+                    mutated = true
+                }
+                if selectedImportedIPAID == sourceID {
+                    selectedImportedIPAID = importedRecords.first(where: { !isImportedIPACleaned($0) })?.id
+                }
+            }
+
+            if let signIdx = signedRecords.firstIndex(where: { $0.id == signedRecordID }) {
+                try? fileManager.removeItem(at: localIPAURL(for: signedRecords[signIdx]))
+                if !signedRecords[signIdx].isFileCleaned {
+                    signedRecords[signIdx].isFileCleaned = true
+                    signedRecords[signIdx].cleanedAt = now
+                    mutated = true
+                }
+            }
+        }
+
+        if mutated {
+            saveAll()
+        }
+    }
+
+    private func loadPendingInstallMonitors() -> [PendingOTAInstallMonitor] {
+        guard
+            let data = UserDefaults.standard.data(forKey: Self.pendingInstallMonitorsKey),
+            let items = try? JSONDecoder().decode([PendingOTAInstallMonitor].self, from: data)
+        else {
+            return []
+        }
+        let now = Date()
+        let valid = items.filter { now.timeIntervalSince($0.createdAt) < Self.monitorRetentionSeconds }
+        if valid.count != items.count {
+            savePendingInstallMonitors(valid)
+        }
+        return valid
+    }
+
+    private func savePendingInstallMonitors(_ items: [PendingOTAInstallMonitor]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: Self.pendingInstallMonitorsKey)
+        }
+    }
+
+    private func removePendingInstallMonitor(token: String) {
+        var items = loadPendingInstallMonitors()
+        items.removeAll { $0.token == token }
+        savePendingInstallMonitors(items)
+        activeMonitorTasks[token]?.cancel()
+        activeMonitorTasks[token] = nil
+    }
+
     func deleteSignedRecord(_ record: SignedIPARecord) {
         try? fileManager.removeItem(at: localIPAURL(for: record))
         signedRecords.removeAll { $0.id == record.id }
         saveAll()
     }
 
-    /// 清空所有已签名 IPA 与临时目录缓存
     func clearAllSignedIPAsAndTempCache() {
         for record in signedRecords {
             try? fileManager.removeItem(at: localIPAURL(for: record))
@@ -296,7 +710,6 @@ final class SignerStore: ObservableObject {
         cleanTemporaryDirectory()
     }
 
-    /// 仅清理系统 tmp 下的临时解压残余缓存
     func cleanTemporaryDirectory() {
         let tmp = fileManager.temporaryDirectory
         if let items = try? fileManager.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) {
@@ -306,11 +719,11 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    /// 计算已签名应用目录与临时目录占用的总空间文本
     func calculateStorageUsageText() -> String {
+        let importedBytes = directorySize(at: importedIPAsDirectory)
         let signedBytes = directorySize(at: signedIPAsDirectory)
         let tempBytes = directorySize(at: fileManager.temporaryDirectory)
-        return ByteCountFormatter.string(fromByteCount: signedBytes + tempBytes, countStyle: .file)
+        return ByteCountFormatter.string(fromByteCount: importedBytes + signedBytes + tempBytes, countStyle: .file)
     }
 
     // MARK: - 本地到期通知预警（7天 / 3天 / 1天）
@@ -361,6 +774,7 @@ final class SignerStore: ObservableObject {
 
     private func createDirectoriesIfNeeded() {
         try? fileManager.createDirectory(at: certsDirectory, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: importedIPAsDirectory, withIntermediateDirectories: true)
         try? fileManager.createDirectory(at: signedIPAsDirectory, withIntermediateDirectories: true)
     }
 
@@ -370,6 +784,11 @@ final class SignerStore: ObservableObject {
            let items = try? decoder.decode([CertificateProfile].self, from: data) {
             certificates = items
             selectedCertificateID = items.first?.id
+        }
+        if let data = try? Data(contentsOf: importedRecordsIndexURL),
+           let items = try? decoder.decode([ImportedIPARecord].self, from: data) {
+            importedRecords = items
+            selectedImportedIPAID = items.first(where: { !isImportedIPACleaned($0) })?.id
         }
         if let data = try? Data(contentsOf: recordsIndexURL),
            let items = try? decoder.decode([SignedIPARecord].self, from: data) {
@@ -382,6 +801,9 @@ final class SignerStore: ObservableObject {
         encoder.outputFormatting = .prettyPrinted
         if let data = try? encoder.encode(certificates) {
             try? data.write(to: certsIndexURL, options: .atomic)
+        }
+        if let data = try? encoder.encode(importedRecords) {
+            try? data.write(to: importedRecordsIndexURL, options: .atomic)
         }
         if let data = try? encoder.encode(signedRecords) {
             try? data.write(to: recordsIndexURL, options: .atomic)

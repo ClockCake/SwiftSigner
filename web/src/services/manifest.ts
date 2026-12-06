@@ -27,7 +27,7 @@ export function buildManifestPlist(meta: ManifestMetadata): string {
   const ipaUrl = escapeXml(meta.ipaUrl.trim());
   const bundleId = escapeXml(meta.bundleId.trim() || 'com.swiftsigner.app');
   const version = escapeXml(meta.version.trim() || '1.0.0');
-  const title = escapeXml(meta.title.trim() || 'SwiftSigner');
+  const title = escapeXml(meta.title.trim() || '翎签');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

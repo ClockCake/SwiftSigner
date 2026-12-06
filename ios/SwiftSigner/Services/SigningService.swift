@@ -32,6 +32,8 @@ struct SignJobOptions {
     let removeExtensions: Bool
     /// 是否强制开启应用文件共享（UIFileSharingEnabled）
     let enableFileSharing: Bool
+    /// 关联的源导入 IPA 记录 ID（可选）
+    let sourceImportedID: UUID?
 }
 
 /// 签名业务错误定义
@@ -167,7 +169,8 @@ final class SigningService {
                 ipaFileName: outputFileName,
                 fileSize: fileSize,
                 certificateName: options.certificate.name,
-                signedAt: Date()
+                signedAt: Date(),
+                sourceImportedID: options.sourceImportedID
             )
         }.value
     }

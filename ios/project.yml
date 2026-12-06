@@ -2,8 +2,8 @@ name: SwiftSigner
 options:
   bundleIdPrefix: com.swiftsigner
   deploymentTarget:
-    iOS: "16.0"
-  xcodeVersion: "15.0"
+    iOS: "18.0"
+  xcodeVersion: "16.0"
 
 packages:
   ZIPFoundation:
@@ -16,11 +16,14 @@ settings:
     PRODUCT_BUNDLE_IDENTIFIER: com.swiftsigner.app
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
-    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_BITCODE: NO
     CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
     CLANG_CXX_LIBRARY: "libc++"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
 
 targets:
   SwiftSigner:
@@ -30,6 +33,8 @@ targets:
       - path: SwiftSigner
         excludes:
           - "**/*.md"
+          - "**/Info.plist"
+          - "Resources/Info.plist"
       - path: Vendor/zsign
         excludes:
           - "LICENSE"
@@ -45,23 +50,43 @@ targets:
       path: SwiftSigner/Resources/Info.plist
       properties:
         CFBundleDevelopmentRegion: zh_CN
-        CFBundleDisplayName: SwiftSigner
+        CFBundleDisplayName: 翎签
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         UISupportsDocumentBrowser: true
         LSSupportsOpeningDocumentsInPlace: true
+        UIRequiresFullScreen: false
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortraitUpsideDown
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS App Package
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.apple.itunes.ipa
+              - public.archive
         LSApplicationQueriesSchemes:
           - itms-services
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_OBJC_BRIDGING_HEADER: SwiftSigner/Bridge/SwiftSigner-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - $(inherited)
           - $(PROJECT_DIR)/Vendor/zsign
           - $(PROJECT_DIR)/Vendor/zsign/common
           - $(PROJECT_DIR)/Vendor/zsign/third-party/minizip
+          - $(PROJECT_DIR)/Vendor/OpenSSL.xcframework/ios-arm64_arm64e/Headers
         GCC_PREPROCESSOR_DEFINITIONS:
           - $(inherited)
           - ZSIGN_VERSION=0.6.0

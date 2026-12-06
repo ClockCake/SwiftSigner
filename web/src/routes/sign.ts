@@ -5,15 +5,16 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { config, resolvePublicBaseUrl } from '../config';
+import { prepareMotherStageWithEmbeddedCert } from '../services/bootstrapInjector';
 import { generateDownloadToken, registerArtifact } from '../services/cleanup';
 import { buildItmsServicesUrl } from '../services/manifest';
 import { parseAndValidateProvision, ProvisionValidationError } from '../services/provision';
-import { runZSignOnMotherIpa, ZSignExecutionError } from '../services/zsignRunner';
+import { ensureMotherIpaExists, runZSignOnMotherIpa, ZSignExecutionError } from '../services/zsignRunner';
 
 export const signRouter = Router();
 
 /**
- * 针对 /api/sign 的单 IP 速率限制（每分钟最多 5 次，防止暴力枚举密码或消耗服务器算力）
+ * 针对 /api/sign 的单 IP 速率限制（每分钟最多 5 次）
  */
 const signLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -49,13 +50,13 @@ const certUpload = multer({
   limits: {
     fileSize: config.maxCertFileSizeBytes,
     files: 2,
-    fields: 5,
+    fields: 8,
   },
 });
 
 /**
  * POST /api/sign
- * 用户上传 .p12 + .mobileprovision + password，服务端现场重签 SwiftSigner 母包并返回 itms-services 安装链接
+ * 用户上传 .p12 + .mobileprovision + password，服务端现场重签母包（默认随包预置证书使 App 打开即免二次导入）
  */
 signRouter.post(
   '/sign',
@@ -65,11 +66,18 @@ signRouter.post(
     { name: 'provision', maxCount: 1 },
   ]),
   async (req, res) => {
-    const cleanUploadedCerts = async (): Promise<void> => {
+    let stageDir: string | undefined;
+
+    const cleanSensitiveTempDirs = async (): Promise<void> => {
       const dir = (req as { _certUploadDir?: string })._certUploadDir;
       if (dir) {
         (req as { _certUploadDir?: string })._certUploadDir = undefined;
         await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+      if (stageDir) {
+        const sDir = stageDir;
+        stageDir = undefined;
+        await fs.rm(sDir, { recursive: true, force: true }).catch(() => undefined);
       }
     };
 
@@ -79,7 +87,7 @@ signRouter.post(
       const provisionFile = files.provision?.[0];
 
       if (!p12File || !provisionFile) {
-        await cleanUploadedCerts();
+        await cleanSensitiveTempDirs();
         res.status(400).json({
           success: false,
           error: '请同时上传 .p12 证书文件与 .mobileprovision 描述文件。',
@@ -91,7 +99,7 @@ signRouter.post(
       const provExt = path.extname(provisionFile.originalname).toLowerCase();
 
       if (p12Ext !== '.p12' && p12Ext !== '.pfx') {
-        await cleanUploadedCerts();
+        await cleanSensitiveTempDirs();
         res.status(400).json({
           success: false,
           error: '证书文件扩展名无效，请上传 .p12 格式证书。',
@@ -100,7 +108,7 @@ signRouter.post(
       }
 
       if (provExt !== '.mobileprovision' && provExt !== '.provisionprofile') {
-        await cleanUploadedCerts();
+        await cleanSensitiveTempDirs();
         res.status(400).json({
           success: false,
           error: '描述文件扩展名无效，请上传 .mobileprovision 格式文件。',
@@ -112,25 +120,51 @@ signRouter.post(
       const customNameRaw = typeof req.body?.customName === 'string' ? req.body.customName.trim() : '';
       const appTitle = customNameRaw.slice(0, 40) || config.defaultAppTitle;
 
+      // 默认开启随包预置证书（除非前端显式传 false / 0）
+      const embedRaw = typeof req.body?.embedCert === 'string' ? req.body.embedCert.trim().toLowerCase() : 'true';
+      const shouldEmbedCert = embedRaw !== 'false' && embedRaw !== '0';
+
       // 1. 解析并校验 .mobileprovision 是否过期、识别通配符或显式 Bundle ID
       const provInfo = await parseAndValidateProvision(provisionFile.path);
       const targetBundleId = provInfo.isWildcard
         ? config.defaultBundleId
         : provInfo.explicitBundleId || config.defaultBundleId;
 
-      // 2. 创建临时签名产物输出目录
+      // 校验未签名母包是否就绪
+      await ensureMotherIpaExists(config.motherIpaPath);
+
+      const baseUrl = resolvePublicBaseUrl(req);
+      let zsignInputPath = config.motherIpaPath;
+
+      // 2. 如启用随包预置，先解包母包并向 .app/EmbeddedBootstrapCert 写入加密凭据与自有服务器地址
+      if (shouldEmbedCert) {
+        stageDir = path.join(config.tempRootDir, 'uploads', `stage_${crypto.randomUUID()}`);
+        zsignInputPath = await prepareMotherStageWithEmbeddedCert({
+          motherIpaPath: config.motherIpaPath,
+          stageDir,
+          p12Path: p12File.path,
+          provisionPath: provisionFile.path,
+          password,
+          customName: provInfo.teamName,
+          relayServerUrl: baseUrl,
+          relayAppSecret: config.appSecret || undefined,
+        });
+      }
+
+      // 3. 创建临时签名产物输出目录
       const token = generateDownloadToken();
       const artifactDir = path.join(config.tempRootDir, 'artifacts', token);
       await fs.mkdir(artifactDir, { recursive: true });
       const outputIpaPath = path.join(artifactDir, 'app.ipa');
 
       try {
-        // 3. 调用 zsign CLI 现场重签母包
+        // 4. 调用 zsign CLI 现场重签（自动将 EmbeddedBootstrapCert 纳入 CodeResources 哈希签名）
         await runZSignOnMotherIpa({
           p12Path: p12File.path,
           password,
           provisionPath: provisionFile.path,
-          inputIpaPath: config.motherIpaPath,
+          inputPath: zsignInputPath,
+          motherIpaPathForCheck: config.motherIpaPath,
           outputIpaPath,
           targetBundleId,
           customAppName: customNameRaw ? appTitle : undefined,
@@ -140,10 +174,10 @@ signRouter.post(
         throw signErr;
       }
 
-      // 重签完成后，在向客户端返回响应前立即擦除原始证书目录
-      await cleanUploadedCerts();
+      // 响应返回前立即物理擦除原始证书上传目录与母包解包暂存目录
+      await cleanSensitiveTempDirs();
 
-      // 4. 注册 15 分钟有效期的临时下载 Token
+      // 5. 注册 15 分钟有效期的临时下载 Token
       registerArtifact({
         token,
         ipaPath: outputIpaPath,
@@ -153,7 +187,6 @@ signRouter.post(
         title: appTitle,
       });
 
-      const baseUrl = resolvePublicBaseUrl(req);
       const manifestUrl = `${baseUrl}/dl/${token}/manifest.plist`;
       const installUrl = buildItmsServicesUrl(manifestUrl);
 
@@ -162,6 +195,7 @@ signRouter.post(
         token,
         installUrl,
         manifestUrl,
+        embeddedInApp: shouldEmbedCert,
         certInfo: {
           teamName: provInfo.teamName,
           expirationDate: provInfo.expirationDate.toISOString(),
@@ -172,7 +206,7 @@ signRouter.post(
         expiresInSeconds: Math.floor(config.tokenTtlMs / 1000),
       });
     } catch (err) {
-      await cleanUploadedCerts();
+      await cleanSensitiveTempDirs();
       if (err instanceof ProvisionValidationError || err instanceof ZSignExecutionError) {
         res.status(err.statusCode).json({
           success: false,
@@ -186,8 +220,7 @@ signRouter.post(
         error: '服务器内部处理失败，请稍后重试。',
       });
     } finally {
-      // 隐私安全兜底：确保任何提前中断路径也不会残留证书文件
-      await cleanUploadedCerts();
+      await cleanSensitiveTempDirs();
     }
   }
 );

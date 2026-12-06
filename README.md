@@ -1,12 +1,13 @@
-# SwiftSigner
+# 翎签 · SwiftPlume
 
-**SwiftSigner** 是一套端云协同的 iOS 自签名与私有 OTA 分发套件，包含 **iOS 原生签名客户端 (`ios/`)** 与 **Web 在线重签分发站 (`web/`)** 两大部分，无需依赖任何第三方公共签名平台即可实现“网页一键安装签名器 → 手机本地离线重签任意 IPA → 自有 HTTPS 域名一键桌面安装”的完整闭环。
+**翎签（SwiftPlume）** 是一套端云协同的 iOS 自签名与私有 OTA 分发套件，包含 **iOS 原生签名客户端 (`ios/`)** 与 **Web 在线重签分发站 (`web/`)** 两大部分，无需依赖任何第三方公共签名平台即可实现“网页一键安装签名器 → 手机本地离线重签任意 IPA → 自有 HTTPS 域名一键桌面安装”的完整闭环。
 
 ---
 
 ## 核心特性
 
-- **网页端现场重签安装母包**：用户在 iPhone Safari 上传自有 `.p12` 与 `.mobileprovision` 证书，前端即时预检有效期，服务端调用 `zsign` 现场重签未签名母包并通过 `itms-services://` 系统协议安装到桌面。
+- **网页端现场重签安装母包（默认随包预置证书，免二次导入）**：用户在 iPhone Safari 上传自有 `.p12` 与 `.mobileprovision` 证书，服务端不仅用 `zsign` 现场重签母包，还会默认以 `AES-256-GCM` 将该证书及当前 HTTPS 域名加密预置进 `.app` Bundle 一起签名；安装后首次打开 App 即自动解密存入系统 Keychain 并设为默认激活证书，无需在手机端重复导入。
+- **液态玻璃（Liquid Glass）+ 明暗切换 + iPhone Duo & iPad 全尺寸适配**：最低支持 **iOS / iPadOS 18.0**；支持全局跟随系统 / 浅色 / 深色一键切换；在 iOS / iPadOS 26+ 调用系统原生 `.glassEffect` 与 `GlassEffectContainer` 光学透镜材质（18.x 自动降级多层高光折射玻璃）；采用 `sidebarAdaptable`、三级视口断点（Slide Over / 双栏分屏 / 13" iPad Pro 三列矩阵）、跨应用分屏拖拽导入导出（Drag & Drop）、触控板指针悬停吸附及妙控键盘快捷键（`⌘1~4` / `⌘I` / `⌘O` / `⌘↩`）全面适配 **iPhone、iPhone Duo 与全系 iPad**。
 - **双源证书有效期追踪与预警**：iOS 客户端同时解析 `.p12`（OpenSSL X.509 `NotAfter`）与 `.mobileprovision`（`ExpirationDate`），自动取较早时间作为基准进行分钟级实时倒计时，并在到期前 **7 天 / 3 天 / 1 天** 发送本地通知提醒。
 - **硬件级凭据隔离与阅后即焚**：
   - iOS 端将 `.p12` 密码加密存储于系统 **Keychain**，本地 JSON 索引零明文密码。

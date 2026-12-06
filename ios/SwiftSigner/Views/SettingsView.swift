@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// 设置页面：配置自有 HTTPS 分发中转地址、通知提醒开关与存储缓存清理
+/// 设置页面：支持 Light / Dark / 自动外观切换、网页预置证书状态恢复、自有 HTTPS OTA 域名配置与 iPad 宽屏居中双栏布局
 struct SettingsView: View {
     @EnvironmentObject private var store: SignerStore
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var storageUsageText: String = "计算中..."
     @State private var showClearAllConfirm = false
@@ -15,82 +16,56 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("HTTPS 后端域名")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        TextField("例如：https://sign.example.com", text: $store.relayServerURL)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+            ZStack {
+                LiquidAmbientBackground()
+
+                GeometryReader { proxy in
+                    let tier = ViewportTier(width: proxy.size.width, horizontalSizeClass: horizontalSizeClass)
+
+                    ScrollView {
+                        if tier.isMultiColumn {
+                            HStack(alignment: .top, spacing: tier.columnSpacing) {
+                                VStack(spacing: 16) {
+                                    appearanceGlassCard
+                                    webBootstrapGlassCard
+                                    notificationGlassCard
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                VStack(spacing: 16) {
+                                    otaServerGlassCard
+                                    storageGlassCard
+                                    aboutGlassCard
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .frame(maxWidth: tier.maxContainerWidth)
+                            .padding(.horizontal, tier.horizontalPadding)
+                            .padding(.vertical, 16)
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            VStack(spacing: 16) {
+                                appearanceGlassCard
+                                webBootstrapGlassCard
+                                otaServerGlassCard
+                                notificationGlassCard
+                                storageGlassCard
+                                aboutGlassCard
+                            }
+                            .padding(.horizontal, tier.horizontalPadding)
+                            .padding(.vertical, 12)
+                        }
                     }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("中转接口鉴权密钥（X-App-Secret，可选）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        SecureField("与服务端 APP_SECRET 环境变量保持一致", text: $store.relayAppSecret)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    }
-
-                    if !isHTTPSValid {
-                        Label("苹果 iOS OTA 安装协议强制要求使用受信任的 HTTPS 域名，请以 https:// 开头。", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                } header: {
-                    Text("自有 OTA 安装服务配置")
-                } footer: {
-                    Text("在“已签应用”中点击“安装”时，App 会将重签后的 IPA 上传至该地址的 /api/relay 接口，动态生成 manifest.plist 并唤起系统安装，全程不经过任何第三方公共平台。")
-                }
-
-                Section {
-                    Toggle("证书到期前自动推送通知", isOn: $store.enableExpiryNotifications)
-                } header: {
-                    Text("有效期预警")
-                } footer: {
-                    Text("开启后，系统将在已导入证书到期前 7 天、3 天、1 天发送本地通知提醒续签。")
-                }
-
-                Section("存储与缓存管理") {
-                    HStack {
-                        Text("已签安装包与临时缓存占用")
-                        Spacer()
-                        Text(storageUsageText)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button("清理临时解压残余文件") {
-                        store.cleanTemporaryDirectory()
-                        refreshStorageUsage()
-                        toastMessage = "已清理临时工作目录缓存。"
-                    }
-
-                    Button("清空全部已签 IPA 与缓存", role: .destructive) {
-                        showClearAllConfirm = true
-                    }
-                    .disabled(store.signedRecords.isEmpty)
-                }
-
-                if let toastMessage {
-                    Section {
-                        Label(toastMessage, systemImage: "checkmark.circle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.green)
-                    }
-                }
-
-                Section("关于 SwiftSigner") {
-                    LabeledContent("签名内核", value: "zsign (C++17) + OpenSSL 3.6")
-                    LabeledContent("压缩引擎", value: "ZIPFoundation 流式归档")
-                    LabeledContent("凭据保护", value: "iOS 系统 Keychain 硬件级隔离")
                 }
             }
             .navigationTitle("设置")
             .onAppear {
+                refreshStorageUsage()
+            }
+            .onChange(of: store.importedRecords) { _, _ in
+                refreshStorageUsage()
+            }
+            .onChange(of: store.signedRecords) { _, _ in
                 refreshStorageUsage()
             }
             .confirmationDialog(
@@ -108,6 +83,205 @@ struct SettingsView: View {
                 Text("已导入的签名证书不会受到影响。")
             }
         }
+    }
+
+    private var appearanceGlassCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("外观模式与液态玻璃", systemImage: "sparkles.rectangle.stack.fill")
+                .font(.subheadline.bold())
+
+            Picker("外观主题", selection: $store.appearanceMode) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Text("支持跟随系统或手动固定浅色 / 深色模式；在 iOS / iPadOS 26+ 自动启用原生 Liquid Glass 光学透镜渲染，iOS / iPadOS 18 自动启用多层高光折射玻璃。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var webBootstrapGlassCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("网页预置默认证书", systemImage: "icloud.and.arrow.down.fill")
+                    .font(.subheadline.bold())
+                Spacer()
+                Text(store.hasEmbeddedWebCertificate ? "已内置" : "未内置")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((store.hasEmbeddedWebCertificate ? Color.cyan : Color.secondary).opacity(0.18))
+                    .foregroundStyle(store.hasEmbeddedWebCertificate ? .cyan : .secondary)
+                    .clipShape(Capsule())
+            }
+
+            Text(
+                store.hasEmbeddedWebCertificate
+                    ? "当前安装包已内置您在网页端上传的签名证书与服务器地址，打开即免二次导入。若您不慎删除了默认证书，可随时点击下方按钮恢复。"
+                    : "若通过自有网页上传证书重签安装本应用，您上传的证书会自动预置到包内，打开 App 即可免导入直接签名。"
+            )
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+
+            if store.hasEmbeddedWebCertificate {
+                Button {
+                    if (try? store.restoreEmbeddedBootstrapCertificate()) != nil {
+                        toastMessage = "已成功恢复网页随包预置证书并设为默认。"
+                    }
+                } label: {
+                    Label("重新恢复随包预置证书", systemImage: "arrow.counterclockwise")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .liquidGlassCapsule(interactive: true, tint: .cyan)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var otaServerGlassCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("自有 HTTPS OTA 中转服务", systemImage: "network.badge.shield.half.filled")
+                .font(.subheadline.bold())
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("HTTPS 分发站域名")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField("例如：https://sign.example.com", text: $store.relayServerURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.subheadline)
+                    .padding(10)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("中转鉴权密钥（X-App-Secret，可选）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                SecureField("与服务端 APP_SECRET 保持一致", text: $store.relayAppSecret)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.subheadline)
+                    .padding(10)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            }
+
+            if !isHTTPSValid {
+                Label("OTA 协议要求必须使用受信任的 https:// 域名。", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var notificationGlassCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: $store.enableExpiryNotifications) {
+                Label("证书到期前推送预警", systemImage: "bell.badge.fill")
+                    .font(.subheadline.bold())
+            }
+            Text("在证书或描述文件到期前 7 天、3 天、1 天发送系统本地通知。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var storageGlassCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("存储与缓存清理", systemImage: "internaldrive.fill")
+                    .font(.subheadline.bold())
+                Spacer()
+                Text(storageUsageText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $store.autoCleanIPAAfterInstall) {
+                    Label("安装后自动清理 IPA", systemImage: "externaldrive.badge.checkmark")
+                        .font(.subheadline.bold())
+                }
+                Text("应用安装完成后自动删除本地安装包以释放空间，列表保留历史记录并置灰显示。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button {
+                    store.cleanTemporaryDirectory()
+                    refreshStorageUsage()
+                    toastMessage = "已清理临时解压缓存。"
+                } label: {
+                    Text("清理临时缓存")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showClearAllConfirm = true
+                } label: {
+                    Text("清空已签 IPA")
+                        .font(.caption.bold())
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .liquidGlassCapsule(interactive: true, tint: .red)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.signedRecords.isEmpty)
+                .opacity(store.signedRecords.isEmpty ? 0.5 : 1.0)
+            }
+
+            if let toastMessage {
+                Label(toastMessage, systemImage: "checkmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.green)
+            }
+        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private var aboutGlassCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("关于 翎签 · SwiftPlume", systemImage: "info.circle.fill")
+                .font(.subheadline.bold())
+            LabeledContent("应用名称", value: "翎签 (SwiftPlume)")
+                .font(.caption)
+            LabeledContent("平台适配", value: "iOS / iPadOS 18+ · iPhone Duo & iPad")
+                .font(.caption)
+            LabeledContent("外设交互", value: "分屏拖拽 · 触控板悬停 · 妙控键盘快捷键")
+                .font(.caption)
+            LabeledContent("签名内核", value: "zsign (C++17) + OpenSSL 3.6.5")
+                .font(.caption)
+            LabeledContent("凭据保护", value: "AES-256-GCM 预置 + Keychain")
+                .font(.caption)
+        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 22)
     }
 
     private func refreshStorageUsage() {

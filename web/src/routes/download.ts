@@ -1,10 +1,54 @@
 import fs from 'node:fs';
 import { Router } from 'express';
 import { resolvePublicBaseUrl } from '../config';
-import { getActiveArtifact } from '../services/cleanup';
+import {
+  getActiveArtifact,
+  markIpaDownloaded,
+  markIpaDownloadStarted,
+  markManifestFetched,
+} from '../services/cleanup';
 import { buildManifestPlist } from '../services/manifest';
 
 export const downloadRouter = Router();
+
+/**
+ * 判断当前 HTTP 请求（含 Range 分段请求）是否覆盖了 IPA 文件末尾的完整主体传输，
+ * 排除 iOS itunesstored 在开始前发送的 bytes=0-1 等小字节嗅探请求。
+ */
+function doesRequestCoverFileEnd(rangeHeader: string | undefined, totalSize: number): boolean {
+  if (totalSize <= 0) {
+    return false;
+  }
+  if (!rangeHeader) {
+    return true;
+  }
+  const trimmed = rangeHeader.trim();
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(trimmed);
+  if (!match) {
+    return false;
+  }
+  const [, startStr, endStr] = match;
+  if (startStr === '' && endStr !== '') {
+    const suffixLen = Number(endStr);
+    return Number.isFinite(suffixLen) && suffixLen >= totalSize;
+  }
+  if (startStr !== '' && endStr === '') {
+    const start = Number(startStr);
+    return Number.isFinite(start) && start >= 0 && start < totalSize;
+  }
+  if (startStr !== '' && endStr !== '') {
+    const start = Number(startStr);
+    const end = Number(endStr);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+      return false;
+    }
+    const clampedEnd = Math.min(end, totalSize - 1);
+    const chunkLen = clampedEnd - start + 1;
+    const minValidTailBytes = Math.min(totalSize, 4096);
+    return clampedEnd >= totalSize - 1 && chunkLen >= minValidTailBytes;
+  }
+  return false;
+}
 
 /**
  * GET /dl/:token/manifest.plist
@@ -16,6 +60,8 @@ downloadRouter.get('/:token/manifest.plist', (req, res) => {
     res.status(404).type('text/plain; charset=utf-8').send('下载链接不存在或已超过 15 分钟有效期。');
     return;
   }
+
+  markManifestFetched(artifact.token);
 
   const baseUrl = resolvePublicBaseUrl(req);
   const ipaUrl = `${baseUrl}/dl/${artifact.token}/app.ipa`;
@@ -46,6 +92,18 @@ downloadRouter.get('/:token/app.ipa', (req, res) => {
     return;
   }
 
+  let totalSize = 0;
+  try {
+    totalSize = fs.statSync(artifact.ipaPath).size;
+  } catch {
+    res.status(404).type('text/plain; charset=utf-8').send('安装包无法读取。');
+    return;
+  }
+
+  const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+  const coversEnd = doesRequestCoverFileEnd(rangeHeader, totalSize);
+  markIpaDownloadStarted(artifact.token);
+
   res.sendFile(
     artifact.ipaPath,
     {
@@ -58,8 +116,14 @@ downloadRouter.get('/:token/app.ipa', (req, res) => {
       },
     },
     (err) => {
-      if (err && !res.headersSent) {
-        res.status(404).end();
+      if (err) {
+        if (!res.headersSent) {
+          res.status(404).end();
+        }
+        return;
+      }
+      if (coversEnd) {
+        markIpaDownloaded(artifact.token);
       }
     }
   );

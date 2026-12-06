@@ -34,6 +34,7 @@
   const eyeOpenIcon = document.getElementById('eyeOpenIcon');
   const eyeOffIcon = document.getElementById('eyeOffIcon');
   const customNameInput = document.getElementById('customNameInput');
+  const embedCertCheckbox = document.getElementById('embedCertCheckbox');
 
   const errorAlert = document.getElementById('errorAlert');
   const errorAlertText = document.getElementById('errorAlertText');
@@ -345,6 +346,7 @@
       if (customName) {
         formData.append('customName', customName);
       }
+      formData.append('embedCert', embedCertCheckbox && !embedCertCheckbox.checked ? 'false' : 'true');
 
       const response = await fetch('/api/sign', {
         method: 'POST',
@@ -377,8 +379,11 @@
 
       resultSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
-      // 若处于 iOS Safari 环境，自动唤起一次系统 OTA 安装弹窗
-      if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+      // 若处于 iPhone 或 iPad Safari 环境（含 iPadOS 默认桌面级 UA），自动唤起系统 OTA 安装弹窗
+      const isAppleMobile =
+        /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (isAppleMobile) {
         window.location.href = payload.installUrl;
       }
     } catch (err) {

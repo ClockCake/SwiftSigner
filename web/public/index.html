@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>SwiftSigner · iOS 自签名在线安装终端</title>
+  <meta name="apple-mobile-web-app-title" content="翎签" />
+  <title>翎签 SwiftPlume · iOS 自签名在线安装终端</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -23,13 +26,10 @@
     <header class="topbar">
       <div class="brand">
         <div class="brand__mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-            <path d="m9 12 2 2 4-4"></path>
-          </svg>
+          <img src="/apple-touch-icon.png" alt="" class="brand__icon-img" />
         </div>
         <div class="brand__text">
-          <span class="brand__name">SwiftSigner</span>
+          <span class="brand__name">翎签 · SwiftPlume</span>
           <span class="brand__tag">OTA 自签名交付站</span>
         </div>
       </div>
@@ -63,7 +63,7 @@
         <span class="status-dot" id="serverStatusDot"></span>
         <span id="serverStatusText">零证书留存 · 阅后即焚重签引擎</span>
       </div>
-      <h1 class="hero__title">上传自有个人或企业证书<br />一键安装 SwiftSigner 到手机</h1>
+      <h1 class="hero__title">上传自有个人或企业证书<br />一键安装「翎签」到手机</h1>
       <p class="hero__desc">
         使用您自己的 <code>.p12</code> 与 <code>.mobileprovision</code> 现场重签签名器母包，安装完成后即可在手机本地离线重签任意第三方 IPA 并追踪证书剩余时长。
       </p>
@@ -184,10 +184,21 @@
                 name="customName"
                 class="form-input"
                 maxlength="30"
-                placeholder="默认显示为 SwiftSigner"
+                placeholder="默认显示为 翎签"
                 autocomplete="off"
               />
             </div>
+
+            <label for="embedCertCheckbox" class="embed-switch-card">
+              <div class="embed-switch-card__body">
+                <div class="embed-switch-card__title-row">
+                  <span>随包预置为 App 内默认证书</span>
+                  <span class="embed-badge">免二次导入</span>
+                </div>
+                <p>用 AES-256-GCM 随包封装此证书与当前服务器地址，安装后打开 App 即自动激活，无需再手动导入。</p>
+              </div>
+              <input type="checkbox" id="embedCertCheckbox" name="embedCert" class="switch-checkbox" checked />
+            </label>
           </div>
         </div>
 
@@ -291,7 +302,7 @@
     </section>
 
     <footer class="footer">
-      <p>Powered by SwiftSigner &amp; zsign · 自托管私有 OTA 签名基础设施</p>
+      <p>Powered by 翎签 (SwiftPlume) &amp; zsign · 自托管私有 OTA 签名基础设施</p>
     </footer>
   </div>
 

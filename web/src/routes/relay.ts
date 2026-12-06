@@ -5,7 +5,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import { config, resolvePublicBaseUrl } from '../config';
-import { generateDownloadToken, registerArtifact } from '../services/cleanup';
+import { generateDownloadToken, getArtifactInstallStatus, registerArtifact } from '../services/cleanup';
 import { buildItmsServicesUrl } from '../services/manifest';
 
 export const relayRouter = Router();
@@ -68,6 +68,31 @@ const relayUpload = multer({
     files: 1,
     fields: 6,
   },
+});
+
+const relayStatusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: '状态查询请求过于频繁，请稍后再试。',
+  },
+});
+
+/**
+ * GET /api/relay/:token/status
+ * 查询 OTA 安装包是否已被 iOS 系统完整拉取（供客户端执行安装后自动清理 IPA）
+ */
+relayRouter.get('/relay/:token/status', relayStatusLimiter, verifyAppSecret, (req, res) => {
+  const rawToken = req.params.token;
+  const token = typeof rawToken === 'string' ? rawToken : '';
+  const status = getArtifactInstallStatus(token);
+  res.json({
+    success: true,
+    ...status,
+  });
 });
 
 /**

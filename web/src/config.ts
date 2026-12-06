@@ -24,7 +24,7 @@ export const config = {
   defaultBundleId: (process.env.DEFAULT_BUNDLE_ID || 'com.swiftsigner.app').trim(),
 
   /** 默认签名器显示名称 */
-  defaultAppTitle: (process.env.DEFAULT_APP_TITLE || 'SwiftSigner').trim(),
+  defaultAppTitle: (process.env.DEFAULT_APP_TITLE || '翎签').trim(),
 
   /** 默认母包版本号 */
   defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.0').trim(),

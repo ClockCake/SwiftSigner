@@ -9,6 +9,22 @@ struct OTARelayResponse: Decodable {
     let error: String?
 }
 
+/// OTA 安装会话（包含用于追踪系统下载完成状态的 Token 与 itms-services 链接）
+struct OTARelaySession: Sendable {
+    let token: String?
+    let installURL: URL
+}
+
+/// OTA 产物下载与安装状态查询结果
+struct OTARelayInstallStatus: Decodable, Sendable {
+    let success: Bool
+    let found: Bool?
+    let manifestFetched: Bool?
+    let ipaDownloading: Bool?
+    let ipaDownloaded: Bool?
+    let downloadedAt: Double?
+}
+
 /// OTA 中转安装异常定义
 enum OTARelayError: LocalizedError {
     case invalidServerURL
@@ -41,13 +57,13 @@ final class OTARelayClient {
         self.session = URLSession(configuration: config)
     }
 
-    /// 上传重签 IPA 并返回可直接调用的系统 OTA 安装 URL
-    func createInstallURL(
+    /// 上传重签 IPA 并返回 OTA 安装会话（包含 Token 与系统安装 URL）
+    func createInstallSession(
         ipaFileURL: URL,
         record: SignedIPARecord,
         serverBaseURL: String,
         appSecret: String
-    ) async throws -> URL {
+    ) async throws -> OTARelaySession {
         let trimmedBase = serverBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
@@ -105,7 +121,62 @@ final class OTARelayClient {
             throw OTARelayError.invalidInstallURL
         }
 
-        return installURL
+        return OTARelaySession(token: decoded?.token, installURL: installURL)
+    }
+
+    /// 上传重签 IPA 并返回可直接调用的系统 OTA 安装 URL
+    func createInstallURL(
+        ipaFileURL: URL,
+        record: SignedIPARecord,
+        serverBaseURL: String,
+        appSecret: String
+    ) async throws -> URL {
+        let sessionResult = try await createInstallSession(
+            ipaFileURL: ipaFileURL,
+            record: record,
+            serverBaseURL: serverBaseURL,
+            appSecret: appSecret
+        )
+        return sessionResult.installURL
+    }
+
+    /// 查询服务端指定 Token 的 OTA 安装包是否已被 iOS 系统下载完成（若远端为旧版返回 404 则返回 nil 静默降级）
+    func fetchInstallStatus(
+        token: String,
+        serverBaseURL: String,
+        appSecret: String
+    ) async throws -> OTARelayInstallStatus? {
+        let trimmedBase = serverBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let safeToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard
+            !trimmedBase.isEmpty,
+            !safeToken.isEmpty,
+            trimmedBase.lowercased().hasPrefix("https://"),
+            let statusURL = URL(string: "\(trimmedBase)/api/relay/\(safeToken)/status")
+        else {
+            return nil
+        }
+
+        var request = URLRequest(url: statusURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        if !appSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            request.setValue(appSecret.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-App-Secret")
+        }
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            return nil
+        }
+        if http.statusCode == 404 {
+            return nil
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(OTARelayInstallStatus.self, from: data)
     }
 
     /// 流式写入 multipart 请求体文件（每块 512KB 缓冲拷贝）

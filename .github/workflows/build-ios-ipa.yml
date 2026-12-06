@@ -17,6 +17,15 @@ jobs:
       - name: 检出仓库代码
         uses: actions/checkout@v4
 
+      - name: 选择最新稳定版 Xcode (iOS 18+ SDK)
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_16*.app /Applications/Xcode_26*.app 2>/dev/null | grep -v -i "beta" | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ] && [ -d "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
+
       - name: 安装 XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
@@ -32,6 +41,7 @@ jobs:
       - name: 编译 Release 无签名 iOS 真机应用包
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild build \
             -project SwiftSigner.xcodeproj \
             -scheme SwiftSigner \
@@ -41,7 +51,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
+            DEVELOPMENT_TEAM="" 2>&1 | tee xcodebuild.log || {
+              echo "::group::Xcode 编译错误摘要"
+              grep -E "(error:|fatal error:|Multiple commands)" xcodebuild.log | tail -n 40 || true
+              echo "::endgroup::"
+              while IFS= read -r line; do
+                echo "::error::$line"
+              done < <(grep -E "(error:|fatal error:|Multiple commands)" xcodebuild.log | head -n 15)
+              exit 1
+            }
 
       - name: 封装标准 Payload 并压缩产出 SwiftSigner-unsigned.ipa
         working-directory: ios
@@ -51,6 +69,8 @@ jobs:
             echo "未找到构建产物: $APP_PATH"
             exit 1
           fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist"
           rm -rf dist_ipa
           mkdir -p dist_ipa/Payload
           cp -R "$APP_PATH" dist_ipa/Payload/SwiftSigner.app

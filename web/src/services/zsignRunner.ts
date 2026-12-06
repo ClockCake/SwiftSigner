@@ -3,13 +3,14 @@ import fs from 'node:fs/promises';
 import { config } from '../config';
 
 /**
- * zsign 调用参数
+ * zsign 调用参数（inputPath 支持直接传入母包 .ipa 或已注入预置证书的解包工作目录）
  */
 export interface ZSignExecOptions {
   p12Path: string;
   password: string;
   provisionPath: string;
-  inputIpaPath: string;
+  inputPath: string;
+  motherIpaPathForCheck: string;
   outputIpaPath: string;
   targetBundleId: string;
   customAppName?: string;
@@ -60,6 +61,20 @@ class AsyncSemaphore {
 const zsignSemaphore = new AsyncSemaphore(config.maxConcurrentZsign);
 
 /**
+ * 判断服务器是否存在未签名母包
+ */
+export async function ensureMotherIpaExists(motherIpaPath: string): Promise<void> {
+  try {
+    await fs.access(motherIpaPath);
+  } catch {
+    throw new ZSignExecutionError(
+      '服务器尚未放入未签名母包（web/assets/mother.ipa），请先通过 Xcode 或 GitHub Actions 构建母包后放入该路径。',
+      503
+    );
+  }
+}
+
+/**
  * 将 zsign 底层输出映射为清晰的中文错误说明（绝不回显密码或服务器敏感路径）
  */
 function mapZSignErrorOutput(combinedOutput: string, errCode?: string | number | null, killed?: boolean): ZSignExecutionError {
@@ -85,21 +100,15 @@ function mapZSignErrorOutput(combinedOutput: string, errCode?: string | number |
 }
 
 /**
- * 安全调用 zsign CLI 对未签名母包进行现场重签（严格使用 execFile 数组传参防命令注入）
+ * 安全调用 zsign CLI 对未签名母包（或注入了预置证书的工作目录）进行现场重签
  */
 export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void> {
-  try {
-    await fs.access(opts.inputIpaPath);
-  } catch {
-    throw new ZSignExecutionError(
-      '服务器尚未放入未签名母包（web/assets/mother.ipa），请先通过 Xcode 或 GitHub Actions 构建母包后放入该路径。',
-      503
-    );
-  }
+  await ensureMotherIpaExists(opts.motherIpaPathForCheck);
 
   await zsignSemaphore.acquire();
   try {
     const args: string[] = [
+      '-f',
       '-k',
       opts.p12Path,
       '-p',
@@ -115,7 +124,7 @@ export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void>
       args.push('-n', trimmedName);
     }
 
-    args.push('-o', opts.outputIpaPath, '-z', '6', opts.inputIpaPath);
+    args.push('-o', opts.outputIpaPath, '-z', '6', opts.inputPath);
 
     await new Promise<void>((resolve, reject) => {
       execFile(
@@ -139,7 +148,6 @@ export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void>
       );
     });
 
-    // 二次确认输出 IPA 已落盘且非空
     const stat = await fs.stat(opts.outputIpaPath).catch(() => null);
     if (!stat || stat.size === 0) {
       throw new ZSignExecutionError('签名未生成有效的 IPA 文件，请核对证书与密码是否正确。', 500);

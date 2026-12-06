@@ -10,12 +10,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "adm-zip": "^0.5.16",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "multer": "^1.4.5-lts.2",
     "plist": "^3.1.0"
   },
   "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
     "@types/express": "^5.0.0",
     "@types/multer": "^1.4.12",
     "@types/node": "^22.10.2",
