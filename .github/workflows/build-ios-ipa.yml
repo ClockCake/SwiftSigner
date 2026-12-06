@@ -104,6 +104,11 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ "${RELEASE_TAG}" != "v1.0" ] && gh release view "v1.0" >/dev/null 2>&1; then
+            gh release delete "v1.0" --cleanup-tag --yes || true
+          fi
+
           git tag -f "${RELEASE_TAG}" "${GITHUB_SHA}"
           git push origin "refs/tags/${RELEASE_TAG}" --force
 
