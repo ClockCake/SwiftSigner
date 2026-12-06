@@ -2,11 +2,8 @@ name: Build Unsigned SwiftSigner IPA
 
 on:
   push:
-    branches: ["main", "master"]
-    paths:
-      - "ios/**"
-      - ".github/workflows/build-ios-ipa.yml"
-  workflow_dispatch:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -19,6 +16,15 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+
+      - name: 解析触发标签版本号
+        id: resolve_version
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          CLEAN_VERSION="${TAG_NAME#v}"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "检测到版本标签触发: ${TAG_NAME} (应用版本号: ${CLEAN_VERSION})"
 
       - name: 选择最新稳定版 Xcode (iOS 18+ SDK)
         run: |
@@ -43,6 +49,8 @@ jobs:
 
       - name: 编译 Release 无签名 iOS 真机应用包
         working-directory: ios
+        env:
+          BUILD_MARKETING_VERSION: ${{ steps.resolve_version.outputs.version }}
         run: |
           set -o pipefail
           xcodebuild build \
@@ -51,6 +59,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            MARKETING_VERSION="${BUILD_MARKETING_VERSION}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -64,7 +73,7 @@ jobs:
               exit 1
             }
 
-      - name: 封装标准 Payload 并提取应用版本号
+      - name: 封装标准 Payload 并压缩产出 SwiftSigner-unsigned.ipa
         id: package_ipa
         working-directory: ios
         run: |
@@ -75,10 +84,8 @@ jobs:
           fi
           APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
           APP_DISPLAY_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist")
-          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${APP_VERSION}" >> "$GITHUB_OUTPUT"
           echo "display_name=${APP_DISPLAY_NAME}" >> "$GITHUB_OUTPUT"
-          echo "已识别构建版本: ${APP_DISPLAY_NAME} v${APP_VERSION}"
+          echo "已打包产物: ${APP_DISPLAY_NAME} v${APP_VERSION}"
 
           rm -rf dist_ipa
           mkdir -p dist_ipa/Payload
@@ -95,24 +102,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: 自动创建或更新 GitHub Release 并挂载 IPA
+      - name: 自动创建或更新对应标签的 GitHub Release 并挂载 IPA
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.package_ipa.outputs.tag }}
-          APP_VERSION: ${{ steps.package_ipa.outputs.version }}
+          RELEASE_TAG: ${{ steps.resolve_version.outputs.tag }}
           APP_DISPLAY_NAME: ${{ steps.package_ipa.outputs.display_name }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if [ "${RELEASE_TAG}" != "v1.0" ] && gh release view "v1.0" >/dev/null 2>&1; then
-            gh release delete "v1.0" --cleanup-tag --yes || true
-          fi
-
-          git tag -f "${RELEASE_TAG}" "${GITHUB_SHA}"
-          git push origin "refs/tags/${RELEASE_TAG}" --force
-
-          NOTES=$(printf '%s\n' \
+          DEFAULT_NOTES=$(printf '%s\n' \
             "### ${APP_DISPLAY_NAME} (SwiftPlume) ${RELEASE_TAG}" \
             "" \
             "- **产物文件**：\`SwiftSigner-unsigned.ipa\`（iOS / iPadOS 18.0+ 真机未签名母包）" \
@@ -120,13 +116,12 @@ jobs:
             "- **构建提交**：\`${GITHUB_SHA::7}\`")
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            echo "检测到已存在 Release ${RELEASE_TAG}，正在覆盖更新 SwiftSigner-unsigned.ipa..."
+            echo "检测到已存在 Release ${RELEASE_TAG}，正在挂载上传 SwiftSigner-unsigned.ipa..."
             gh release upload "${RELEASE_TAG}" ios/SwiftSigner-unsigned.ipa --clobber
-            gh release edit "${RELEASE_TAG}" --title "${APP_DISPLAY_NAME} ${RELEASE_TAG}" --notes "${NOTES}"
           else
-            echo "正在创建新 Release ${RELEASE_TAG} 并上传 SwiftSigner-unsigned.ipa..."
+            echo "正在为标签 ${RELEASE_TAG} 创建 GitHub Release 并挂载 SwiftSigner-unsigned.ipa..."
             gh release create "${RELEASE_TAG}" ios/SwiftSigner-unsigned.ipa \
               --verify-tag \
               --title "${APP_DISPLAY_NAME} ${RELEASE_TAG}" \
-              --notes "${NOTES}"
+              --notes "${DEFAULT_NOTES}"
           fi

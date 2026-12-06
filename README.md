@@ -75,8 +75,8 @@ SwiftSigner/
 
 ### 一、构建 iOS 客户端与未签名母包
 
-#### 方式 A：通过 GitHub Actions 自动构建（无需本地安装 Xcode）
-推送代码至 `main` 分支或在仓库 **Actions** 页面手动触发 `Build Unsigned SwiftSigner IPA` 工作流，构建完成后在 Artifacts 中下载 `SwiftSigner-unsigned.ipa`，重命名为 `mother.ipa` 放入 `web/assets/mother.ipa`。
+#### 方式 A：通过 GitHub Actions 按版本标签自动构建发布（无需本地安装 Xcode）
+日常推送代码至 `main` 分支不会触发编译；仅在推送 `v*` 版本标签（例如 `git tag v1.0.1 && git push origin v1.0.1`）或在 GitHub 网页创建 `v*` Release 时自动触发构建，完成后会将 `SwiftSigner-unsigned.ipa` 自动发布到仓库 **Releases** 下（下载后重命名为 `mother.ipa` 放入 `web/assets/mother.ipa` 即可）。
 
 #### 方式 B：在配备 Xcode 的 Mac 本地构建与调试
 ```bash
