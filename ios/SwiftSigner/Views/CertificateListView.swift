@@ -276,7 +276,7 @@ private struct ActiveCertSummaryBanner: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background((cert.isBuiltInFromWeb ? Color.cyan : Color.blue).opacity(0.18))
-                            .foregroundStyle(cert.isBuiltInFromWeb ? .cyan : .blue)
+                            .foregroundStyle(cert.isBuiltInFromWeb ? Color.cyan : Color.blue)
                             .clipShape(Capsule())
                     }
                     Text(cert.name)
@@ -285,7 +285,7 @@ private struct ActiveCertSummaryBanner: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text(cert.remainingTimeText(at: referenceDate))
                         .font(.caption)
-                        .foregroundStyle(cert.status(at: referenceDate) == .expired ? .red : .blue)
+                        .foregroundStyle(cert.status(at: referenceDate) == .expired ? Color.red : Color.blue)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -347,7 +347,7 @@ private struct CertificateGlassCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? .blue : .secondary)
+                    .foregroundStyle(isSelected ? Color.blue : Color.secondary)
                     .font(.body.weight(.semibold))
                     .padding(.top, 2)
 
@@ -409,7 +409,7 @@ private struct CertificateGlassCard: View {
 
                     Text("截止：\(cert.expirationDate.formatted(date: .numeric, time: .shortened))")
                         .font(.caption2)
-                        .foregroundStyle(currentStatus == .expired ? .red : .secondary)
+                        .foregroundStyle(currentStatus == .expired ? Color.red : Color.secondary)
                 }
 
                 Spacer()
@@ -510,7 +510,7 @@ private struct CertificateInspectorPanel: View {
                         .font(.title3.bold())
                     Text(cert.remainingTimeText(at: referenceDate))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(status == .expired ? .red : .blue)
+                        .foregroundStyle(status == .expired ? Color.red : Color.blue)
                 }
 
                 Spacer()

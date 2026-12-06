@@ -141,7 +141,7 @@ struct CertificateImportSheet: View {
                                     Spacer(minLength: 8)
                                     Text(selectedP12Name ?? "点击选择 .p12")
                                         .font(.subheadline)
-                                        .foregroundStyle(selectedP12Name == nil ? .secondary : .blue)
+                                        .foregroundStyle(selectedP12Name == nil ? Color.secondary : Color.blue)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                 }
@@ -157,7 +157,7 @@ struct CertificateImportSheet: View {
                                 Spacer(minLength: 8)
                                 Text(selectedProvisionName ?? "点击选择 .mobileprovision")
                                     .font(.subheadline)
-                                    .foregroundStyle(selectedProvisionName == nil ? .secondary : .blue)
+                                    .foregroundStyle(selectedProvisionName == nil ? Color.secondary : Color.blue)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
@@ -182,7 +182,7 @@ struct CertificateImportSheet: View {
                                 .font(.caption)
                             LabeledContent("描述文件到期", value: preview.expirationDate.formatted(date: .numeric, time: .shortened))
                                 .font(.caption)
-                                .foregroundStyle(preview.expirationDate <= Date() ? .red : .primary)
+                                .foregroundStyle(preview.expirationDate <= Date() ? Color.red : Color.primary)
                         } header: {
                             Text("描述文件预检")
                         }

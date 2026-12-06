@@ -144,7 +144,7 @@ struct SettingsView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background((store.hasEmbeddedWebCertificate ? Color.cyan : Color.blue).opacity(0.18))
-                    .foregroundStyle(store.hasEmbeddedWebCertificate ? .cyan : .blue)
+                    .foregroundStyle(store.hasEmbeddedWebCertificate ? Color.cyan : Color.blue)
                     .clipShape(Capsule())
             }
 

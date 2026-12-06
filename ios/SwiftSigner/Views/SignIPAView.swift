@@ -701,7 +701,7 @@ struct SignIPAView: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background((cert.isBuiltInFromWeb ? Color.cyan : Color.blue).opacity(0.15))
-                                    .foregroundStyle(cert.isBuiltInFromWeb ? .cyan : .blue)
+                                    .foregroundStyle(cert.isBuiltInFromWeb ? Color.cyan : Color.blue)
                                     .clipShape(Capsule())
 
                                 Text(cert.isWildcard ? "通配符" : "显式 ID")
@@ -824,7 +824,7 @@ struct SignIPAView: View {
                             .foregroundStyle(.indigo)
                         Text(selectedDylibName ?? "点击选择或拖入 .dylib 动态库（可选）")
                             .font(.subheadline)
-                            .foregroundStyle(selectedDylibName == nil ? .secondary : .primary)
+                            .foregroundStyle(selectedDylibName == nil ? Color.secondary : Color.primary)
                             .lineLimit(1)
                         Spacer()
                     }
@@ -892,11 +892,11 @@ struct SignIPAView: View {
             if let statusMessage {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: isStatusError ? "xmark.circle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(isStatusError ? .red : .green)
+                        .foregroundStyle(isStatusError ? Color.red : Color.green)
                     VStack(alignment: .leading, spacing: 8) {
                         Text(statusMessage)
                             .font(.caption)
-                            .foregroundStyle(isStatusError ? .red : .primary)
+                            .foregroundStyle(isStatusError ? Color.red : Color.primary)
 
                         if !isStatusError, let signed = latestSignedRecord, !store.isSignedIPACleaned(signed) {
                             HStack(spacing: 12) {
