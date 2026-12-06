@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>SwiftSigner · iOS 自签名在线安装终端</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-glow ambient-glow--primary"></div>
+    <div class="ambient-glow ambient-glow--secondary"></div>
+    <div class="ambient-grid"></div>
+  </div>
+
+  <div class="page-shell">
+    <!-- 顶部品牌与主题切换栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+        </div>
+        <div class="brand__text">
+          <span class="brand__name">SwiftSigner</span>
+          <span class="brand__tag">OTA 自签名交付站</span>
+        </div>
+      </div>
+
+      <button type="button" id="themeToggleBtn" class="icon-btn" aria-label="切换明暗外观主题">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+      </button>
+    </header>
+
+    <!-- 非 Safari 环境引导横幅 -->
+    <div id="safariWarningBanner" class="banner banner--warning" hidden role="alert">
+      <svg class="banner__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="10"></circle>
+        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+      </svg>
+      <div class="banner__body">
+        <strong>请使用 iPhone 自带 Safari 浏览器打开</strong>
+        <p id="safariWarningText">当前浏览器可能无法直接唤起苹果系统级安装弹窗，请点击右上角菜单选择“在 Safari 中打开”。</p>
+      </div>
+    </div>
+
+    <!-- 主视觉说明区 -->
+    <section class="hero">
+      <div class="hero__pill">
+        <span class="status-dot" id="serverStatusDot"></span>
+        <span id="serverStatusText">零证书留存 · 阅后即焚重签引擎</span>
+      </div>
+      <h1 class="hero__title">上传自有个人或企业证书<br />一键安装 SwiftSigner 到手机</h1>
+      <p class="hero__desc">
+        使用您自己的 <code>.p12</code> 与 <code>.mobileprovision</code> 现场重签签名器母包，安装完成后即可在手机本地离线重签任意第三方 IPA 并追踪证书剩余时长。
+      </p>
+    </section>
+
+    <!-- 核心表单卡片 -->
+    <main class="card">
+      <form id="signForm" novalidate>
+        <!-- 步骤 1：文件选择 -->
+        <div class="field-group">
+          <div class="section-heading">
+            <span class="step-badge">01</span>
+            <h2>选择签名凭据文件</h2>
+          </div>
+
+          <div class="upload-grid">
+            <!-- P12 上传块 -->
+            <div class="upload-slot" id="p12Slot">
+              <input type="file" id="p12Input" name="p12" accept=".p12,.pfx,application/x-pkcs12" class="sr-only" required />
+              <label for="p12Input" class="upload-card">
+                <div class="upload-card__icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"></path>
+                    <path d="m21 2-9.6 9.6"></path>
+                    <circle cx="7.5" cy="15.5" r="5.5"></circle>
+                  </svg>
+                </div>
+                <div class="upload-card__content">
+                  <span class="upload-card__label">P12 私钥证书</span>
+                  <span class="upload-card__filename" id="p12FileName">点击选择 .p12 文件</span>
+                </div>
+                <span class="upload-card__tag" id="p12Tag">必填</span>
+              </label>
+            </div>
+
+            <!-- MobileProvision 上传块 -->
+            <div class="upload-slot" id="provSlot">
+              <input type="file" id="provInput" name="provision" accept=".mobileprovision,.provisionprofile" class="sr-only" required />
+              <label for="provInput" class="upload-card">
+                <div class="upload-card__icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <path d="m9 15 2 2 4-4"></path>
+                  </svg>
+                </div>
+                <div class="upload-card__content">
+                  <span class="upload-card__label">MobileProvision 描述文件</span>
+                  <span class="upload-card__filename" id="provFileName">点击选择 .mobileprovision</span>
+                </div>
+                <span class="upload-card__tag" id="provTag">必填</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 客户端实时预解析描述文件预览面板 -->
+          <div id="provisionPreview" class="cert-preview" hidden>
+            <div class="cert-preview__header">
+              <span class="cert-preview__title" id="previewTeamName">开发团队</span>
+              <span class="cert-preview__badge" id="previewStatusBadge">有效</span>
+            </div>
+            <dl class="cert-preview__meta">
+              <div>
+                <dt>证书类型</dt>
+                <dd id="previewScopeType">通配符</dd>
+              </div>
+              <div>
+                <dt>到期日期</dt>
+                <dd id="previewExpDate">-</dd>
+              </div>
+              <div>
+                <dt>包含设备</dt>
+                <dd id="previewDeviceCount">-</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+
+        <!-- 步骤 2：密码与可选应用名 -->
+        <div class="field-group">
+          <div class="section-heading">
+            <span class="step-badge">02</span>
+            <h2>输入证书密码与定制项</h2>
+          </div>
+
+          <div class="input-stack">
+            <div class="form-field">
+              <label for="passwordInput" class="form-label">P12 证书密码</label>
+              <div class="password-wrapper">
+                <input
+                  type="password"
+                  id="passwordInput"
+                  name="password"
+                  class="form-input"
+                  placeholder="请输入导出 .p12 时设置的密码（无密码可留空）"
+                  autocomplete="off"
+                />
+                <button type="button" id="togglePwdBtn" class="pwd-toggle-btn" aria-label="显示或隐藏密码">
+                  <svg id="eyeOpenIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                  </svg>
+                  <svg id="eyeOffIcon" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
+                    <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
+                    <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
+                    <line x1="2" x2="22" y1="2" y2="22"></line>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label for="customNameInput" class="form-label">自定义桌面显示名称 <span class="label-optional">可选</span></label>
+              <input
+                type="text"
+                id="customNameInput"
+                name="customName"
+                class="form-input"
+                maxlength="30"
+                placeholder="默认显示为 SwiftSigner"
+                autocomplete="off"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- 错误反馈横幅 -->
+        <div id="errorAlert" class="banner banner--error" hidden role="alert">
+          <svg class="banner__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" x2="12" y1="8" y2="12"></line>
+            <line x1="12" x2="12.01" y1="16" y2="16"></line>
+          </svg>
+          <div class="banner__body">
+            <strong>无法完成签名</strong>
+            <p id="errorAlertText"></p>
+          </div>
+        </div>
+
+        <!-- 提交按钮 -->
+        <button type="submit" id="submitBtn" class="primary-btn">
+          <span class="btn-spinner" id="submitSpinner" hidden aria-hidden="true"></span>
+          <svg id="submitIcon" class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="M12 8v8"></path>
+            <path d="m8 12 4 4 4-4"></path>
+          </svg>
+          <span id="submitBtnText">立即重签并生成安装入口</span>
+        </button>
+      </form>
+
+      <!-- 签名成功与 OTA 安装卡片 -->
+      <section id="resultSection" class="result-panel" hidden aria-live="polite">
+        <div class="result-panel__head">
+          <div class="result-check" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+              <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+          </div>
+          <div>
+            <h3>母包重签完成，准备就绪</h3>
+            <p>点击下方按钮后，在系统弹窗中确认“安装”，返回手机桌面查看安装进度。</p>
+          </div>
+        </div>
+
+        <a id="otaInstallLink" href="#" class="install-cta-btn">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="14" height="20" x="5" y="2" rx="2" ry="2"></rect>
+            <path d="M12 18h.01"></path>
+          </svg>
+          <span>立即安装到 iPhone / iPad</span>
+        </a>
+
+        <div class="result-stats">
+          <div class="stat-box">
+            <span class="stat-box__label">证书团队</span>
+            <strong class="stat-box__value" id="resTeamName">-</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box__label">证书剩余有效期</span>
+            <strong class="stat-box__value stat-box__value--accent" id="resRemainDays">-</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box__label">签入 Bundle ID</span>
+            <strong class="stat-box__value mono" id="resBundleId">-</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-box__label">链接销毁倒计时</span>
+            <strong class="stat-box__value mono" id="resLinkCountdown">15:00</strong>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 隐私承诺与常见安装指引 -->
+    <section class="security-notes" aria-label="安全架构与安装说明">
+      <div class="note-card">
+        <div class="note-card__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </div>
+        <div>
+          <h3>零持久化隐私设计</h3>
+          <p>您的 <code>.p12</code> 与密码仅用于单次进程内存解密，重签结束瞬间立即从磁盘物理抹除；生成的临时安装包 15 分钟自动销毁。</p>
+        </div>
+      </div>
+
+      <div class="note-card">
+        <div class="note-card__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <path d="M12 17h.01"></path>
+          </svg>
+        </div>
+        <div>
+          <h3>安装后提示“未受信任的企业级开发者”？</h3>
+          <p>首次安装后请打开系统「设置 → 通用 → VPN 与设备管理」，找到对应证书并点击信任；若使用 iOS 16+ 个人证书，需在「隐私与安全性」中开启开发者模式。</p>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <p>Powered by SwiftSigner &amp; zsign · 自托管私有 OTA 签名基础设施</p>
+    </footer>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+# SwiftSigner Nginx HTTPS 反向代理配置示例
+# 注意：苹果 iOS itms-services:// OTA 安装要求必须配置完整的受信任证书链（fullchain.pem）
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name sign.yourdomain.com;
+
+    # 强制跳转至 HTTPS
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name sign.yourdomain.com;
+
+    # 必须使用包含中间证书的完整证书链（fullchain.pem），否则 iOS 安装时会报错“无法连接到...”
+    ssl_certificate     /etc/letsencrypt/live/sign.yourdomain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/sign.yourdomain.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+
+    # 允许上传大体积重签 IPA 用于 App 内一键 OTA 中转安装
+    client_max_body_size 512m;
+
+    # 大体积 IPA 签名与上传需要较长超时阈值
+    proxy_connect_timeout 60s;
+    proxy_send_timeout    300s;
+    proxy_read_timeout    300s;
+
+    # 安全响应头
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    location / {
+        proxy_pass         http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Real-IP         $remote_addr;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
+        proxy_set_header   X-Forwarded-Host  $host;
+
+        # 关闭请求缓冲以降低大 IPA 上传延迟，保留响应 Range 支持供 iOS itunesstored 下载
+        proxy_request_buffering off;
+    }
+}

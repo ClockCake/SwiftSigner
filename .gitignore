@@ -1,0 +1,33 @@
+# macOS 系统文件
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# 日志与环境变量
+*.log
+.env
+.env.*
+!.env.example
+
+# Web 依赖与构建产物
+web/node_modules/
+web/dist/
+web/assets/*.ipa
+
+# iOS / Xcode 构建与生成文件
+ios/SwiftSigner.xcodeproj/
+ios/SwiftSigner.xcworkspace/
+ios/build/
+ios/DerivedData/
+ios/dist_ipa/
+ios/*.ipa
+xcuserdata/
+*.moved-aside
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3

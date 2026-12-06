@@ -1,0 +1,169 @@
+# SwiftSigner
+
+**SwiftSigner** 是一套端云协同的 iOS 自签名与私有 OTA 分发套件，包含 **iOS 原生签名客户端 (`ios/`)** 与 **Web 在线重签分发站 (`web/`)** 两大部分，无需依赖任何第三方公共签名平台即可实现“网页一键安装签名器 → 手机本地离线重签任意 IPA → 自有 HTTPS 域名一键桌面安装”的完整闭环。
+
+---
+
+## 核心特性
+
+- **网页端现场重签安装母包**：用户在 iPhone Safari 上传自有 `.p12` 与 `.mobileprovision` 证书，前端即时预检有效期，服务端调用 `zsign` 现场重签未签名母包并通过 `itms-services://` 系统协议安装到桌面。
+- **双源证书有效期追踪与预警**：iOS 客户端同时解析 `.p12`（OpenSSL X.509 `NotAfter`）与 `.mobileprovision`（`ExpirationDate`），自动取较早时间作为基准进行分钟级实时倒计时，并在到期前 **7 天 / 3 天 / 1 天** 发送本地通知提醒。
+- **硬件级凭据隔离与阅后即焚**：
+  - iOS 端将 `.p12` 密码加密存储于系统 **Keychain**，本地 JSON 索引零明文密码。
+  - Web 端对上传的 `.p12` 与 `.mobileprovision` 在重签结束瞬间立即从磁盘物理抹除；临时签名产物 15 分钟自动销毁。
+- **全功能端侧 IPA 重签名**：内置裁剪适配 iOS 沙盒的 `zhlynn/zsign`（C++17）与多架构静态 `OpenSSL 3.6.5`（含 `legacy` 算法支持），配合 `ZIPFoundation` 流式解包打包，支持修改应用名称、Bundle ID、版本号、清理 `Watch` / `PlugIns` 扩展组件及注入 `.dylib` 动态库。
+- **私有 OTA 中转安装**：App 内重签完成的 IPA 可通过自有 HTTPS 后端 `/api/relay` 流式上传，动态生成标准 `manifest.plist` 并直接唤起系统安装弹窗。
+
+---
+
+## 系统架构流程
+
+```mermaid
+flowchart TD
+    Safari["iPhone Safari 浏览器"] -->|1. 上传 p12 + mobileprovision + 密码| WebUI["Web 分发前端 (HTTPS)"]
+    WebUI -->|POST /api/sign| WebAPI["Web 签名后端 (Express + TypeScript)"]
+    MotherIPA["SwiftSigner 未签名母包 (mother.ipa)"] --> WebAPI
+    WebAPI -->|2. execFile 安全调用| ZSignCLI["服务端 zsign CLI"]
+    ZSignCLI -->|3. 生成临时 IPA 与 manifest.plist| TempStore["临时存储池 (15 分钟自动销毁)"]
+    WebAPI -->|4. 返回 itms-services 安装链接| Safari
+    Safari -->|5. 系统级 OTA 安装| IOSApp["SwiftSigner iOS 客户端"]
+
+    IOSApp -->|6. Keychain 存密 + 双源有效期解析| CertMgr["证书管理与到期预警模块"]
+    IOSApp -->|7. 流式解包 + 端侧 zsign 重签| LocalZSign["内置 zsign + OpenSSL 3.6 静态库"]
+    LocalZSign -->|8. POST /api/relay 流式上传| WebAPI
+    WebAPI -->|9. 下发 manifest.plist| Device["目标应用直接安装至手机桌面"]
+```
+
+---
+
+## 目录结构
+
+```text
+SwiftSigner/
+├── .github/workflows/
+│   └── build-ios-ipa.yml              # GitHub Actions 自动编译未签名母包 (.ipa)
+├── ios/
+│   ├── project.yml                    # XcodeGen 工程配置文件
+│   ├── Vendor/
+│   │   ├── zsign/                     # 适配 iOS 的 zhlynn/zsign C++ 核心源码
+│   │   └── OpenSSL.xcframework/       # iOS 真机 (arm64/arm64e) 与模拟器静态 OpenSSL 库
+│   └── SwiftSigner/
+│       ├── App/SwiftSignerApp.swift   # 应用入口
+│       ├── Bridge/                    # ObjC++ 桥接层 (ZSignBridge.h / .mm)
+│       ├── Models/                    # 证书双源有效期与已签名记录模型
+│       ├── Services/                  # Keychain、描述文件解析、流式打包、签名流水线、OTA 中转
+│       ├── Views/                     # 证书列表、IPA 签名、已签应用、设置页面
+│       └── Resources/Info.plist
+├── web/
+│   ├── Dockerfile                     # 多阶段构建镜像（自动编译 Linux zsign + Node 服务）
+│   ├── .env.example                   # 环境变量配置模板
+│   ├── src/
+│   │   ├── server.ts                  # Express 服务入口与全局异常处理
+│   │   ├── config.ts                  # 运行参数、TTL 与限流配置
+│   │   ├── services/                  # 描述文件解析、zsign 执行器、manifest 生成、定时清理
+│   │   └── routes/                    # /api/sign、/api/relay、/dl/:token/*
+│   ├── public/                        # 移动端 Safari 优先的在线签名界面（支持明暗双主题）
+│   └── assets/                        # 存放未签名母包 mother.ipa
+└── deploy/
+    └── nginx.conf.example             # HTTPS 完整证书链与大体积上传反代配置示例
+```
+
+---
+
+## 构建与部署说明
+
+### 一、构建 iOS 客户端与未签名母包
+
+#### 方式 A：通过 GitHub Actions 自动构建（无需本地安装 Xcode）
+推送代码至 `main` 分支或在仓库 **Actions** 页面手动触发 `Build Unsigned SwiftSigner IPA` 工作流，构建完成后在 Artifacts 中下载 `SwiftSigner-unsigned.ipa`，重命名为 `mother.ipa` 放入 `web/assets/mother.ipa`。
+
+#### 方式 B：在配备 Xcode 的 Mac 本地构建与调试
+```bash
+cd ios
+# 如未安装 xcodegen，先执行 brew install xcodegen
+xcodegen generate
+open SwiftSigner.xcodeproj
+```
+
+如需通过命令行直接打包未签名母包 `mother.ipa`：
+```bash
+cd ios
+xcodegen generate
+xcodebuild build \
+  -project SwiftSigner.xcodeproj \
+  -scheme SwiftSigner \
+  -configuration Release \
+  -sdk iphoneos \
+  -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY=""
+
+mkdir -p Payload
+cp -R build/Build/Products/Release-iphoneos/SwiftSigner.app Payload/
+zip -qry ../web/assets/mother.ipa Payload
+rm -rf Payload
+```
+
+---
+
+### 二、部署 Web 在线签名分发站
+
+> **前置要求**：苹果 `itms-services://` OTA 安装协议强制要求服务器配置受信任的 **HTTPS 完整证书链（`fullchain.pem`）**，不支持自签名证书或纯 HTTP。
+
+#### 1. 使用 Docker 一键构建部署（推荐）
+`web/Dockerfile` 已内置从源码编译最新版 `zsign` 的完整环境：
+
+```bash
+cd web
+docker build -t swiftsigner-web:latest .
+
+docker run -d \
+  --name swiftsigner-web \
+  --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 \
+  -e PUBLIC_BASE_URL="https://sign.yourdomain.com" \
+  -e APP_SECRET="请替换为高强度随机密钥" \
+  -v "$(pwd)/assets:/app/assets:ro" \
+  swiftsigner-web:latest
+```
+
+#### 2. 本地 Node.js 环境运行
+需确保服务器 `PATH` 中已安装 `zsign` 可执行文件，且 Node.js 版本 `>= 20`：
+
+```bash
+cd web
+cp .env.example .env
+# 编辑 .env 配置 PUBLIC_BASE_URL 与 APP_SECRET
+npm install
+npm run build
+npm start
+```
+
+#### 3. 配置 Nginx HTTPS 反向代理
+参考 `deploy/nginx.conf.example` 配置反向代理：
+- SSL 证书务必指向 `fullchain.pem`（包含中间证书）；
+- 设置 `client_max_body_size 512m;` 与 `proxy_read_timeout 300s;` 以支持大体积 IPA 中转上传。
+
+---
+
+## 核心 API 接口速览
+
+| 接口 | 说明 | 关键参数 / 响应 |
+| :--- | :--- | :--- |
+| `GET /api/health` | 服务与母包就绪探针 | 返回 `{ ok, motherIpaReady, ttlSeconds }` |
+| `POST /api/sign` | 网页上传证书现场重签母包 | `multipart/form-data`: `p12`、`provision`、`password`、`customName`（可选）；单 IP 限流 5 次/分钟 |
+| `POST /api/relay` | App 内上传已重签 IPA 获取安装链接 | Header `X-App-Secret`；表单字段 `ipa`、`bundleId`、`version`、`title` |
+| `GET /dl/:token/manifest.plist` | 苹果 OTA 安装清单 | `application/xml`，严格转义元数据，15 分钟后返回 `404` |
+| `GET /dl/:token/app.ipa` | 临时签名 IPA 下载 | `application/octet-stream`，原生支持 HTTP `Range` 断点续传 |
+
+---
+
+## 常见问题排查
+
+1. **点击安装按钮无反应**：请确认在 **iOS 自带 Safari 浏览器** 中打开页面（微信、QQ 等内置浏览器会拦截 `itms-services://` 协议）。
+2. **弹窗提示“无法连接到 你的域名”**：请检查 Nginx 是否使用了包含中间证书链的 `fullchain.pem`，而非仅含叶证书的 `cert.pem`。
+3. **桌面图标变灰或提示“无法验证其完整性”**：
+   - 确认证书未被苹果吊销；
+   - 若使用个人开发或 Ad-Hoc 描述文件，确认当前 iPhone 的 `UDID` 已包含在该 `.mobileprovision` 中；
+   - 若重签的第三方 IPA 带有特殊权限的扩展组件，可在签名页面勾选“移除 PlugIns 应用扩展插件”后重新签名。
