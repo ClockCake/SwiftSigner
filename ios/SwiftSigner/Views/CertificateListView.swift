@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 证书管理页面：支持液态玻璃卡片、iPad 分屏拖拽导入 .p12/.mobileprovision、iPhone Duo 与 iPad Pro 自适应主从仪表盘
+/// 证书管理页面：支持多套证书自由切换、单独更新描述文件、整套替换证书、iPad 分屏拖拽导入与自适应主从仪表盘
 struct CertificateListView: View {
     @EnvironmentObject private var store: SignerStore
     @EnvironmentObject private var nav: NavigationCoordinator
@@ -9,19 +9,9 @@ struct CertificateListView: View {
 
     var onJumpToSign: (() -> Void)? = nil
 
-    @State private var showingImportSheet = false
-    @State private var selectedP12URL: URL?
-    @State private var selectedProvisionURL: URL?
-    @State private var password: String = ""
-    @State private var customName: String = ""
-    @State private var pickingType: PickTarget?
-    @State private var errorMessage: String?
+    @State private var activeSheetContext: CertificateSheetContext?
+    @State private var pendingDroppedURLs: [URL] = []
     @State private var isCertDropTargeted = false
-
-    enum PickTarget: Identifiable {
-        case p12, provision
-        var id: Int { hashValue }
-    }
 
     private var activeCertificate: CertificateProfile? {
         store.certificates.first { $0.id == store.selectedCertificateID } ?? store.certificates.first
@@ -55,6 +45,14 @@ struct CertificateListView: View {
                                                 cert: cert,
                                                 referenceDate: context.date,
                                                 onUseForSigning: { onJumpToSign?() },
+                                                onUpdateProvision: {
+                                                    pendingDroppedURLs = []
+                                                    activeSheetContext = .updateProvisionOnly(cert)
+                                                },
+                                                onReplaceCertificate: {
+                                                    pendingDroppedURLs = []
+                                                    activeSheetContext = .replaceCertificate(cert)
+                                                },
                                                 onDelete: { store.deleteCertificate(cert) }
                                             )
                                             .padding(.vertical, 12)
@@ -73,13 +71,17 @@ struct CertificateListView: View {
                                             ActiveCertSummaryBanner(
                                                 cert: active,
                                                 referenceDate: context.date,
-                                                onJumpToSign: onJumpToSign
+                                                onJumpToSign: onJumpToSign,
+                                                onReplaceOrImport: {
+                                                    pendingDroppedURLs = []
+                                                    activeSheetContext = .replaceCertificate(active)
+                                                }
                                             )
                                         }
 
                                         certificateCardsStack(referenceDate: context.date)
 
-                                        Text("系统自动比对 .p12 证书（X.509 NotAfter）与 .mobileprovision 的到期时间，并以较早到期者实时倒计时。在 iPad 分屏下可直接将证书文件拖入本页快速导入。")
+                                        Text("系统支持同时管理并随时切换多套自定义证书，也支持对已有证书单独更新 .mobileprovision 描述文件。自动取 .p12（X.509 NotAfter）与描述文件较早到期者实时倒计时。")
                                             .font(.caption2)
                                             .foregroundStyle(.secondary)
                                             .padding(.horizontal, 6)
@@ -116,10 +118,10 @@ struct CertificateListView: View {
                             ThemeQuickSwitchMenu(mode: $store.appearanceMode)
 
                             Button {
-                                errorMessage = nil
-                                showingImportSheet = true
+                                pendingDroppedURLs = []
+                                activeSheetContext = .addNew
                             } label: {
-                                Label("导入", systemImage: "plus")
+                                Label("导入证书", systemImage: "plus")
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
@@ -132,13 +134,16 @@ struct CertificateListView: View {
             }
             .onChange(of: nav.triggerImportCertSheet) { _, shouldOpen in
                 if shouldOpen {
-                    errorMessage = nil
-                    showingImportSheet = true
                     nav.triggerImportCertSheet = false
+                    pendingDroppedURLs = []
+                    activeSheetContext = .addNew
                 }
             }
-            .sheet(isPresented: $showingImportSheet) {
-                importSheetView
+            .sheet(item: $activeSheetContext) { sheetCtx in
+                CertificateImportSheet(
+                    context: sheetCtx,
+                    initialDroppedURLs: pendingDroppedURLs
+                )
             }
         }
     }
@@ -152,7 +157,7 @@ struct CertificateListView: View {
             Text("暂无签名证书")
                 .font(.title3.bold())
 
-            Text("若通过网页在线重签安装，您的证书将在首次启动时自动挂载；在 iPad 分屏模式下也可直接从“文件”拖入 .p12 与 .mobileprovision 文件。")
+            Text("您可随时手动导入任意自有 .p12 与 .mobileprovision 证书；若通过网页重签安装，也可一键恢复随包预置证书。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -173,7 +178,8 @@ struct CertificateListView: View {
                 }
 
                 Button {
-                    showingImportSheet = true
+                    pendingDroppedURLs = []
+                    activeSheetContext = .addNew
                 } label: {
                     Label("手动导入证书", systemImage: "plus.circle.fill")
                         .font(.subheadline.weight(.semibold))
@@ -201,6 +207,14 @@ struct CertificateListView: View {
                             store.selectedCertificateID = cert.id
                         }
                     },
+                    onUpdateProvision: {
+                        pendingDroppedURLs = []
+                        activeSheetContext = .updateProvisionOnly(cert)
+                    },
+                    onReplace: {
+                        pendingDroppedURLs = []
+                        activeSheetContext = .replaceCertificate(cert)
+                    },
                     onDelete: {
                         withAnimation(.snappy(duration: 0.25)) {
                             store.deleteCertificate(cert)
@@ -211,137 +225,18 @@ struct CertificateListView: View {
         }
     }
 
-    private var importSheetView: some View {
-        NavigationStack {
-            ZStack {
-                LiquidAmbientBackground()
-
-                Form {
-                    Section {
-                        Button {
-                            pickingType = .p12
-                        } label: {
-                            HStack {
-                                Label("P12 证书", systemImage: "key.fill")
-                                Spacer()
-                                Text(selectedP12URL?.lastPathComponent ?? "点击选择或拖入 .p12")
-                                    .foregroundStyle(selectedP12URL == nil ? .secondary : .primary)
-                                    .lineLimit(1)
-                            }
-                        }
-
-                        Button {
-                            pickingType = .provision
-                        } label: {
-                            HStack {
-                                Label("描述文件", systemImage: "doc.badge.gearshape")
-                                Spacer()
-                                Text(selectedProvisionURL?.lastPathComponent ?? "点击选择或拖入 .mobileprovision")
-                                    .foregroundStyle(selectedProvisionURL == nil ? .secondary : .primary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    } header: {
-                        Text("1. 选择证书与描述文件")
-                    } footer: {
-                        Text("iPad 用户可直接从分屏的“文件”App 将两个文件拖入此窗口自动识别。")
-                    }
-
-                    Section {
-                        SecureField("请输入 P12 证书密码（无密码可留空）", text: $password)
-                        TextField("自定义备注名称（可选，默认使用团队名）", text: $customName)
-                    } header: {
-                        Text("2. 证书凭据")
-                    } footer: {
-                        Text("证书密码将使用系统钥匙串（Keychain）硬件级加密隔离保存。")
-                    }
-
-                    if let errorMessage {
-                        Section {
-                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
-                                .font(.footnote)
-                        }
-                    }
-                }
-                .scrollContentBackground(.hidden)
-                .dropDestination(for: URL.self) { urls, _ in
-                    handleDroppedCertificateURLs(urls)
-                }
-            }
-            .navigationTitle("导入新证书")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showingImportSheet = false }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("导入") {
-                        performImport()
-                    }
-                    .bold()
-                    .disabled(selectedP12URL == nil || selectedProvisionURL == nil)
-                }
-            }
-            .fileImporter(
-                isPresented: Binding(
-                    get: { pickingType != nil },
-                    set: { if !$0 { pickingType = nil } }
-                ),
-                allowedContentTypes: [.data, .item]
-            ) { result in
-                switch result {
-                case .success(let url):
-                    switch pickingType {
-                    case .p12: selectedP12URL = url
-                    case .provision: selectedProvisionURL = url
-                    case .none: break
-                    }
-                case .failure(let err):
-                    errorMessage = "读取文件失败：\(err.localizedDescription)"
-                }
-                pickingType = nil
-            }
-        }
-    }
-
     private func handleDroppedCertificateURLs(_ urls: [URL]) -> Bool {
-        var matched = false
-        for url in urls {
+        let validURLs = urls.filter { url in
             let ext = url.pathExtension.lowercased()
-            if ext == "p12" || ext == "pfx" {
-                selectedP12URL = url
-                matched = true
-            } else if ext == "mobileprovision" || ext == "provisionprofile" {
-                selectedProvisionURL = url
-                matched = true
-            }
+            return ext == "p12" || ext == "pfx" || ext == "mobileprovision" || ext == "provisionprofile"
         }
-        if matched && !showingImportSheet {
-            errorMessage = nil
-            showingImportSheet = true
-        }
-        return matched
-    }
+        guard !validURLs.isEmpty else { return false }
 
-    private func performImport() {
-        guard let p12URL = selectedP12URL, let provURL = selectedProvisionURL else { return }
-        do {
-            try store.importCertificate(
-                p12URL: p12URL,
-                provisionURL: provURL,
-                password: password,
-                customName: customName
-            )
-            errorMessage = nil
-            password = ""
-            customName = ""
-            selectedP12URL = nil
-            selectedProvisionURL = nil
-            showingImportSheet = false
-        } catch {
-            errorMessage = error.localizedDescription
+        pendingDroppedURLs = validURLs
+        if activeSheetContext == nil {
+            activeSheetContext = .addNew
         }
+        return true
     }
 }
 
@@ -350,61 +245,75 @@ private struct ActiveCertSummaryBanner: View {
     let cert: CertificateProfile
     let referenceDate: Date
     let onJumpToSign: (() -> Void)?
+    let onReplaceOrImport: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.10), lineWidth: 5)
-                Circle()
-                    .trim(from: 0, to: cert.remainingFraction(at: referenceDate))
-                    .stroke(
-                        AngularGradient(colors: [.cyan, .blue, .indigo], center: .center),
-                        style: StrokeStyle(lineWidth: 5, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                Image(systemName: cert.isBuiltInFromWeb ? "sparkles" : "checkmark.seal.fill")
-                    .font(.headline)
-                    .foregroundStyle(.blue)
-            }
-            .frame(width: 48, height: 48)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.10), lineWidth: 5)
+                    Circle()
+                        .trim(from: 0, to: cert.remainingFraction(at: referenceDate))
+                        .stroke(
+                            AngularGradient(colors: [.cyan, .blue, .indigo], center: .center),
+                            style: StrokeStyle(lineWidth: 5, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: cert.isBuiltInFromWeb ? "sparkles" : "checkmark.seal.fill")
+                        .font(.headline)
+                        .foregroundStyle(.blue)
+                }
+                .frame(width: 48, height: 48)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text("当前默认证书")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    if cert.isBuiltInFromWeb {
-                        Text("网页默认预置")
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("当前激活证书")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(cert.isBuiltInFromWeb ? "网页预置" : "自定义导入")
                             .font(.system(size: 10, weight: .bold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.cyan.opacity(0.18))
-                            .foregroundStyle(.cyan)
+                            .background((cert.isBuiltInFromWeb ? Color.cyan : Color.blue).opacity(0.18))
+                            .foregroundStyle(cert.isBuiltInFromWeb ? .cyan : .blue)
                             .clipShape(Capsule())
                     }
+                    Text(cert.name)
+                        .font(.subheadline.bold())
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(cert.remainingTimeText(at: referenceDate))
+                        .font(.caption)
+                        .foregroundStyle(cert.status(at: referenceDate) == .expired ? .red : .blue)
                 }
-                Text(cert.name)
-                    .font(.subheadline.bold())
-                    .lineLimit(1)
-                Text(cert.remainingTimeText(at: referenceDate))
-                    .font(.caption)
-                    .foregroundStyle(cert.status(at: referenceDate) == .expired ? .red : .blue)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            Spacer()
-
-            if let onJumpToSign, cert.status(at: referenceDate) != .expired {
+            HStack(spacing: 10) {
                 Button {
-                    onJumpToSign()
+                    onReplaceOrImport()
                 } label: {
-                    Text("去签名")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .liquidGlassCapsule(interactive: true, tint: .blue)
+                    Label("更换证书 / 描述文件", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .liquidGlassCapsule(interactive: true)
                 }
                 .buttonStyle(.plain)
+
+                if let onJumpToSign, cert.status(at: referenceDate) != .expired {
+                    Button {
+                        onJumpToSign()
+                    } label: {
+                        Label("去签名", systemImage: "signature")
+                            .font(.caption.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .liquidGlassCapsule(interactive: true, tint: .blue)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(16)
@@ -418,6 +327,8 @@ private struct CertificateGlassCard: View {
     let referenceDate: Date
     let isSelected: Bool
     let onSelect: () -> Void
+    let onUpdateProvision: () -> Void
+    let onReplace: () -> Void
     let onDelete: () -> Void
 
     private var currentStatus: CertificateStatus {
@@ -434,24 +345,27 @@ private struct CertificateGlassCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isSelected ? .blue : .secondary)
                     .font(.body.weight(.semibold))
+                    .padding(.top, 2)
 
                 Text(cert.name)
-                    .font(.headline)
-                    .lineLimit(1)
+                    .font(.subheadline.bold())
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                Spacer()
+                Spacer(minLength: 6)
 
                 Text(cert.remainingTimeText(at: referenceDate))
-                    .font(.caption.bold())
-                    .padding(.horizontal, 9)
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(statusColor.opacity(0.16))
                     .foregroundStyle(statusColor)
                     .clipShape(Capsule())
+                    .fixedSize()
             }
 
             HStack(spacing: 6) {
@@ -462,6 +376,14 @@ private struct CertificateGlassCard: View {
                         .padding(.vertical, 3)
                         .background(Color.cyan.opacity(0.16))
                         .foregroundStyle(.cyan)
+                        .clipShape(Capsule())
+                } else {
+                    Label("自定义导入", systemImage: "person.badge.key.fill")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.blue.opacity(0.14))
+                        .foregroundStyle(.blue)
                         .clipShape(Capsule())
                 }
 
@@ -475,6 +397,7 @@ private struct CertificateGlassCard: View {
                 Text(cert.provisionedDeviceCount > 0 ? "\(cert.provisionedDeviceCount) 台 UDID" : "企业 / 不限设备")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             HStack {
@@ -495,8 +418,23 @@ private struct CertificateGlassCard: View {
                     Button {
                         onSelect()
                     } label: {
-                        Label("设为默认签名证书", systemImage: "checkmark.circle")
+                        Label("设为当前默认签名证书", systemImage: "checkmark.circle")
                     }
+
+                    Button {
+                        onUpdateProvision()
+                    } label: {
+                        Label("仅更换描述文件 (.mobileprovision)", systemImage: "doc.badge.arrow.up")
+                    }
+
+                    Button {
+                        onReplace()
+                    } label: {
+                        Label("替换此证书 (.p12 + 描述文件)", systemImage: "arrow.triangle.2.circlepath")
+                    }
+
+                    Divider()
+
                     Button(role: .destructive) {
                         onDelete()
                     } label: {
@@ -527,6 +465,8 @@ private struct CertificateInspectorPanel: View {
     let cert: CertificateProfile
     let referenceDate: Date
     let onUseForSigning: () -> Void
+    let onUpdateProvision: () -> Void
+    let onReplaceCertificate: () -> Void
     let onDelete: () -> Void
 
     private var status: CertificateStatus {
@@ -558,9 +498,13 @@ private struct CertificateInspectorPanel: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     if cert.isBuiltInFromWeb {
-                        Label("来自网页重签自动预置 · 免二次导入", systemImage: "sparkles")
+                        Label("来自网页重签自动预置 · 支持随时更换", systemImage: "sparkles")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.cyan)
+                    } else {
+                        Label("用户自定义导入证书", systemImage: "person.badge.key.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.blue)
                     }
                     Text(cert.name)
                         .font(.title3.bold())
@@ -600,6 +544,30 @@ private struct CertificateInspectorPanel: View {
                     Text("授权设备数量").font(.caption).foregroundStyle(.secondary)
                     Text(cert.provisionedDeviceCount > 0 ? "\(cert.provisionedDeviceCount) 台已注册 UDID" : "企业级 / 不限设备").font(.caption)
                 }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    onUpdateProvision()
+                } label: {
+                    Label("换描述文件", systemImage: "doc.badge.arrow.up")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onReplaceCertificate()
+                } label: {
+                    Label("替换整套证书", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 12) {

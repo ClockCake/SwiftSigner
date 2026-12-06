@@ -68,7 +68,7 @@ export async function ensureMotherIpaExists(motherIpaPath: string): Promise<void
     await fs.access(motherIpaPath);
   } catch {
     throw new ZSignExecutionError(
-      '服务器尚未放入未签名母包（web/assets/mother.ipa），请先通过 Xcode 或 GitHub Actions 构建母包后放入该路径。',
+      '服务器尚未就绪未签名母包（自动从 GitHub Releases 拉取未完成或仓库暂无已发布的 .ipa 附件，也可手动放置 web/assets/mother.ipa）。',
       503
     );
   }

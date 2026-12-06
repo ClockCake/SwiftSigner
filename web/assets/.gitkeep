@@ -1,1 +1,1 @@
-# 请将 GitHub Actions 或本地 Xcode 构建产出的未签名母包重命名为 mother.ipa 放置于本目录
+# 默认由服务端自动从 GitHub Releases 拉取最新未签名母包保存为 mother.ipa（并自动替换清理旧版本）；也可在关闭自动同步时手动放置 mother.ipa 至本目录

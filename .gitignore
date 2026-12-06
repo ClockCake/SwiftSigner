@@ -13,6 +13,8 @@
 web/node_modules/
 web/dist/
 web/assets/*.ipa
+web/assets/mother.meta.json
+web/assets/.*.downloading.*
 
 # iOS / Xcode 构建与生成文件
 ios/SwiftSigner.xcodeproj/

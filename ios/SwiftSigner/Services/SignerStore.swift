@@ -8,7 +8,15 @@ final class SignerStore: ObservableObject {
     @Published var certificates: [CertificateProfile] = []
     @Published var importedRecords: [ImportedIPARecord] = []
     @Published var signedRecords: [SignedIPARecord] = []
-    @Published var selectedCertificateID: UUID?
+    @Published var selectedCertificateID: UUID? {
+        didSet {
+            if let id = selectedCertificateID {
+                UserDefaults.standard.set(id.uuidString, forKey: Self.selectedCertificateIDKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.selectedCertificateIDKey)
+            }
+        }
+    }
     @Published var selectedImportedIPAID: UUID?
 
     /// 应用浅色 / 深色 / 跟随系统外观偏好
@@ -72,6 +80,7 @@ final class SignerStore: ObservableObject {
     }
 
     private static let appearanceModeKey = "com.swiftsigner.settings.appearanceMode"
+    private static let selectedCertificateIDKey = "com.swiftsigner.settings.selectedCertificateID"
     private static let relayServerURLKey = "com.swiftsigner.settings.relayServerURL"
     private static let relayAppSecretKey = "com.swiftsigner.settings.relayAppSecret"
     private static let expiryNotifyKey = "com.swiftsigner.settings.enableExpiryNotifications"
@@ -87,6 +96,7 @@ final class SignerStore: ObservableObject {
     private let signingService = SigningService()
     private let packager = IPAPackager()
     private let relayClient = OTARelayClient()
+    private let remoteDownloader = IPARemoteDownloader()
     private var activeMonitorTasks: [String: Task<Void, Never>] = [:]
 
     init() {
@@ -195,26 +205,69 @@ final class SignerStore: ObservableObject {
         return profile
     }
 
+    // MARK: - 外部安全作用域文件暂存（兼容文件 App / iCloud Drive / 第三方 FileProvider）
+
+    /// 安全访问外部文件并通过 NSFileCoordinator 协调拷贝至沙盒临时目录，防止选择器关闭后权限失效或云端文件未拉取
+    func stageSecurityScopedFile(_ sourceURL: URL, prefix: String = "staged") throws -> URL {
+        let access = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if access { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+
+        let ext = sourceURL.pathExtension
+        let safeFileName = ext.isEmpty
+            ? "\(prefix)_\(UUID().uuidString)"
+            : "\(prefix)_\(UUID().uuidString).\(ext)"
+        let destURL = fileManager.temporaryDirectory.appendingPathComponent(safeFileName)
+        if fileManager.fileExists(atPath: destURL.path) {
+            try? fileManager.removeItem(at: destURL)
+        }
+
+        var coordinatorError: NSError?
+        var copyError: Error?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinatorError) { coordinatedURL in
+            do {
+                try fileManager.copyItem(at: coordinatedURL, to: destURL)
+            } catch {
+                copyError = error
+            }
+        }
+
+        if fileManager.fileExists(atPath: destURL.path) {
+            return destURL
+        }
+
+        // 若 FileCoordinator 未成功拷贝，回退直接拷贝并抛出精确错误
+        do {
+            try fileManager.copyItem(at: sourceURL, to: destURL)
+            return destURL
+        } catch {
+            throw copyError ?? coordinatorError ?? error
+        }
+    }
+
     // MARK: - 证书管理与双源有效期校验
 
-    /// 从用户选择的文件导入证书与描述文件
+    /// 从用户选择的文件导入新证书与描述文件，并自动切换为当前激活证书
+    @discardableResult
     func importCertificate(
         p12URL: URL,
         provisionURL: URL,
         password: String,
         customName: String? = nil
-    ) throws {
-        let p12Access = p12URL.startAccessingSecurityScopedResource()
-        let provAccess = provisionURL.startAccessingSecurityScopedResource()
+    ) throws -> CertificateProfile {
+        let stagedP12 = try stageSecurityScopedFile(p12URL, prefix: "cert_p12")
+        let stagedProv = try stageSecurityScopedFile(provisionURL, prefix: "cert_prov")
         defer {
-            if p12Access { p12URL.stopAccessingSecurityScopedResource() }
-            if provAccess { provisionURL.stopAccessingSecurityScopedResource() }
+            try? fileManager.removeItem(at: stagedP12)
+            try? fileManager.removeItem(at: stagedProv)
         }
 
-        let p12Data = try Data(contentsOf: p12URL)
-        let provData = try Data(contentsOf: provisionURL)
+        let p12Data = try Data(contentsOf: stagedP12)
+        let provData = try Data(contentsOf: stagedProv)
 
-        _ = try importCertificateFromRawData(
+        return try importCertificateFromRawData(
             p12Data: p12Data,
             provData: provData,
             password: password,
@@ -222,6 +275,96 @@ final class SignerStore: ObservableObject {
             isBuiltInFromWeb: false,
             skipIfDuplicateUUID: false
         )
+    }
+
+    /// 用一套新的 .p12 与 .mobileprovision 替换指定证书（先校验新证书合法性，成功后再移除旧证书并选中新证书）
+    @discardableResult
+    func replaceCertificate(
+        _ target: CertificateProfile,
+        p12URL: URL,
+        provisionURL: URL,
+        password: String,
+        customName: String? = nil
+    ) throws -> CertificateProfile {
+        let newProfile = try importCertificate(
+            p12URL: p12URL,
+            provisionURL: provisionURL,
+            password: password,
+            customName: customName
+        )
+        if target.id != newProfile.id {
+            deleteCertificate(target)
+        }
+        selectedCertificateID = newProfile.id
+        saveAll()
+        return newProfile
+    }
+
+    /// 保留现有 .p12 证书与钥匙串密码，仅更换/更新 .mobileprovision 描述文件（适用于新增设备 UDID 后更新描述文件）
+    @discardableResult
+    func updateProvisioningProfile(
+        for target: CertificateProfile,
+        provisionURL: URL,
+        customName: String? = nil
+    ) throws -> CertificateProfile {
+        let stagedProv = try stageSecurityScopedFile(provisionURL, prefix: "update_prov")
+        defer {
+            try? fileManager.removeItem(at: stagedProv)
+        }
+
+        let provData = try Data(contentsOf: stagedProv)
+        let provInfo = try ProvisionParser.parse(data: provData)
+
+        guard let index = certificates.firstIndex(where: { $0.id == target.id }) else {
+            throw ProvisionParseError.invalidFormat
+        }
+
+        let newProvFileName = "\(target.id.uuidString)_\(Int(Date().timeIntervalSince1970)).mobileprovision"
+        let newProvDestURL = certsDirectory.appendingPathComponent(newProvFileName)
+        try provData.write(to: newProvDestURL, options: .atomic)
+
+        let oldProvURL = certsDirectory.appendingPathComponent(target.provisionFileName)
+        if oldProvURL.path != newProvDestURL.path {
+            try? fileManager.removeItem(at: oldProvURL)
+        }
+
+        let effectiveExpiration = min(provInfo.expirationDate, target.certificateExpirationDate)
+        let effectiveCreation = max(provInfo.creationDate, target.creationDate)
+        let trimmedCustom = customName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName: String
+        if let trimmedCustom, !trimmedCustom.isEmpty {
+            resolvedName = trimmedCustom
+        } else if target.name != target.teamName && !target.name.isEmpty {
+            resolvedName = target.name
+        } else {
+            resolvedName = provInfo.teamName
+        }
+
+        var updated = certificates[index]
+        updated.name = resolvedName
+        updated.teamName = provInfo.teamName
+        updated.teamID = provInfo.teamID
+        updated.appIDName = provInfo.appIDName
+        updated.applicationIdentifier = provInfo.applicationIdentifier
+        updated.provisionUUID = provInfo.uuid
+        updated.provisionedDeviceCount = provInfo.provisionedDevices.count
+        updated.provisionFileName = newProvFileName
+        updated.creationDate = effectiveCreation
+        updated.provisionExpirationDate = provInfo.expirationDate
+        updated.expirationDate = effectiveExpiration
+        updated.importedAt = Date()
+        updated.isBuiltInFromWeb = false
+
+        certificates[index] = updated
+        selectedCertificateID = updated.id
+        saveAll()
+
+        cancelExpirationNotifications(for: updated.id)
+        if enableExpiryNotifications {
+            scheduleExpirationNotifications(for: updated)
+        }
+
+        return updated
     }
 
     /// 内部通用导入核心：执行 OpenSSL X.509 与描述文件双源有效期比对、Keychain 密码隔离与持久化
@@ -287,7 +430,8 @@ final class SignerStore: ObservableObject {
         )
 
         certificates.insert(profile, at: 0)
-        if selectedCertificateID == nil || isBuiltInFromWeb {
+        // 用户手动导入证书时立即切换为当前选中证书；网页预置证书仅在尚未选择其他有效证书时自动选中
+        if !isBuiltInFromWeb || selectedCertificateID == nil {
             selectedCertificateID = profile.id
         }
         saveAll()
@@ -332,16 +476,11 @@ final class SignerStore: ObservableObject {
     /// 将外部选择、拖拽或系统“用其他应用打开”传入的 .ipa 落盘导入至源 IPA 列表
     @discardableResult
     func importSourceIPA(from ipaURL: URL) async throws -> ImportedIPARecord {
-        let access = ipaURL.startAccessingSecurityScopedResource()
-        defer {
-            if access { ipaURL.stopAccessingSecurityScopedResource() }
-        }
-
-        let tempIPAURL = fileManager.temporaryDirectory.appendingPathComponent("import_stage_\(UUID().uuidString).ipa")
+        let originalName = ipaURL.lastPathComponent
+        let tempIPAURL = try stageSecurityScopedFile(ipaURL, prefix: "import_stage")
         defer {
             try? fileManager.removeItem(at: tempIPAURL)
         }
-        try fileManager.copyItem(at: ipaURL, to: tempIPAURL)
 
         // 若文件来自系统分享写入沙盒 Documents/Inbox 目录，拷贝完成后顺手移除 Inbox 副本避免双份占用
         let inboxDirPath = baseDirectory.appendingPathComponent("Inbox", isDirectory: true).standardizedFileURL.path
@@ -349,9 +488,37 @@ final class SignerStore: ObservableObject {
             try? fileManager.removeItem(at: ipaURL)
         }
 
+        return try await ingestStagedIPAFile(at: tempIPAURL, originalFileName: originalName)
+    }
+
+    /// 从远程 HTTP/HTTPS 直链流式下载 .ipa 安装包，校验解包后导入至源 IPA 列表并自动选中
+    @discardableResult
+    func downloadAndImportRemoteIPA(
+        from urlString: String,
+        progressHandler: (@Sendable (IPADownloadProgress) -> Void)? = nil
+    ) async throws -> ImportedIPARecord {
+        let downloadResult = try await remoteDownloader.downloadIPA(
+            from: urlString,
+            progressHandler: progressHandler
+        )
+        defer {
+            try? fileManager.removeItem(at: downloadResult.localTempFileURL)
+        }
+
+        return try await ingestStagedIPAFile(
+            at: downloadResult.localTempFileURL,
+            originalFileName: downloadResult.suggestedFileName
+        )
+    }
+
+    /// 内部公共流水线：解析已落盘临时 IPA 的 Payload/*.app 元数据并归档入库
+    private func ingestStagedIPAFile(
+        at tempIPAURL: URL,
+        originalFileName: String
+    ) async throws -> ImportedIPARecord {
         let attrs = try? fileManager.attributesOfItem(atPath: tempIPAURL.path)
         let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        let originalName = ipaURL.lastPathComponent
+        let originalName = originalFileName.isEmpty ? tempIPAURL.lastPathComponent : originalFileName
 
         let packagerRef = self.packager
         let meta = try await Task.detached(priority: .userInitiated) {
@@ -361,7 +528,7 @@ final class SignerStore: ObservableObject {
         try fileManager.createDirectory(at: importedIPAsDirectory, withIntermediateDirectories: true)
 
         // 若已存在同包名、同版本、同文件名的记录：
-        // - 文件仍在磁盘：直接复用并置顶选中，避免重复占用空间
+        // - 文件仍在磁盘：更新最新包体并置顶选中，避免重复堆积记录
         // - 之前已被自动清理置灰：直接将新文件补回原记录并恢复高亮可用状态
         if let existingIndex = importedRecords.firstIndex(where: {
             $0.bundleID == meta.bundleID
@@ -369,18 +536,16 @@ final class SignerStore: ObservableObject {
                 && $0.originalFileName == originalName
         }) {
             var existing = importedRecords[existingIndex]
-            if isImportedIPACleaned(existing) {
-                let restoredName = "imported_\(existing.id.uuidString).ipa"
-                let destinationURL = importedIPAsDirectory.appendingPathComponent(restoredName)
-                if fileManager.fileExists(atPath: destinationURL.path) {
-                    try? fileManager.removeItem(at: destinationURL)
-                }
-                try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
-                existing.localFileName = restoredName
-                existing.fileSize = fileSize
-                existing.isFileCleaned = false
-                existing.cleanedAt = nil
+            let restoredName = "imported_\(existing.id.uuidString).ipa"
+            let destinationURL = importedIPAsDirectory.appendingPathComponent(restoredName)
+            if fileManager.fileExists(atPath: destinationURL.path) {
+                try? fileManager.removeItem(at: destinationURL)
             }
+            try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
+            existing.localFileName = restoredName
+            existing.fileSize = fileSize
+            existing.isFileCleaned = false
+            existing.cleanedAt = nil
             existing.appName = meta.appName
             existing.buildVersion = meta.buildVersion
             existing.hasWatchApp = meta.hasWatchApp
@@ -783,7 +948,13 @@ final class SignerStore: ObservableObject {
         if let data = try? Data(contentsOf: certsIndexURL),
            let items = try? decoder.decode([CertificateProfile].self, from: data) {
             certificates = items
-            selectedCertificateID = items.first?.id
+            if let savedIDString = UserDefaults.standard.string(forKey: Self.selectedCertificateIDKey),
+               let savedID = UUID(uuidString: savedIDString),
+               items.contains(where: { $0.id == savedID }) {
+                selectedCertificateID = savedID
+            } else {
+                selectedCertificateID = items.first?.id
+            }
         }
         if let data = try? Data(contentsOf: importedRecordsIndexURL),
            let items = try? decoder.decode([ImportedIPARecord].self, from: data) {

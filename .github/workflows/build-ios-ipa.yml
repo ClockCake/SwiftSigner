@@ -21,7 +21,7 @@ jobs:
         id: resolve_version
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
-          CLEAN_VERSION="${TAG_NAME#v}"
+          CLEAN_VERSION=$(printf '%s' "${TAG_NAME}" | sed -E 's/^[vV]\.?//')
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
           echo "检测到版本标签触发: ${TAG_NAME} (应用版本号: ${CLEAN_VERSION})"
@@ -112,7 +112,7 @@ jobs:
             "### ${APP_DISPLAY_NAME} (SwiftPlume) ${RELEASE_TAG}" \
             "" \
             "- **产物文件**：\`SwiftSigner-unsigned.ipa\`（iOS / iPadOS 18.0+ 真机未签名母包）" \
-            "- **服务端部署**：下载附件 \`SwiftSigner-unsigned.ipa\` 并重命名为 \`web/assets/mother.ipa\` 即可供在线签名分发站使用。" \
+            "- **服务端自动同步**：Web 分发站开启自动同步后会自动拉取本 Release 最新版并替换旧母包（亦可手动重命名为 \`web/assets/mother.ipa\`）。" \
             "- **构建提交**：\`${GITHUB_SHA::7}\`")
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then

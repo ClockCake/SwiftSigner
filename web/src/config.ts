@@ -27,7 +27,7 @@ export const config = {
   defaultAppTitle: (process.env.DEFAULT_APP_TITLE || '翎签').trim(),
 
   /** 默认母包版本号 */
-  defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.0').trim(),
+  defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.2').trim(),
 
   /** 临时签名产物与上传缓存根目录 */
   tempRootDir: process.env.TEMP_DIR
@@ -54,6 +54,33 @@ export const config = {
 
   /** zsign CLI 命令名或绝对路径 */
   zsignBin: (process.env.ZSIGN_BIN || 'zsign').trim(),
+
+  /** 是否启用从 GitHub Releases 自动拉取并替换最新未签名母包 */
+  githubAutoSync: (process.env.GITHUB_AUTO_SYNC || 'true').trim().toLowerCase() !== 'false',
+
+  /** GitHub 仓库标识（格式 owner/repo） */
+  githubRepo: (process.env.GITHUB_REPO || 'ClockCake/SwiftSigner').trim(),
+
+  /** 可选 GitHub Personal Access Token（用于私有仓库或提升 API 速率配额） */
+  githubToken: (process.env.GITHUB_TOKEN || '').trim(),
+
+  /** GitHub Release 中优先匹配的母包附件文件名（未精确命中时自动回退首个 .ipa 附件） */
+  githubAssetName: (process.env.GITHUB_ASSET_NAME || 'SwiftSigner-unsigned.ipa').trim(),
+
+  /** 后台自动巡检 GitHub Release 最新版本的间隔（毫秒，默认 5 分钟） */
+  githubSyncIntervalMs: Math.max(60, Number(process.env.GITHUB_SYNC_INTERVAL_SECONDS || 300)) * 1000,
+
+  /** 单次从 GitHub 下载最新母包的超时时间（毫秒，默认 3 分钟） */
+  githubDownloadTimeoutMs: Math.max(30_000, Number(process.env.GITHUB_DOWNLOAD_TIMEOUT_MS || 180_000)),
+
+  /** 允许自动下载的最大母包体积（默认 256 MB） */
+  maxMotherIpaSizeBytes: Math.max(20, Number(process.env.MAX_MOTHER_IPA_MB || 256)) * 1024 * 1024,
+
+  /** 可选 GitHub Release Webhook 签名密钥（配置后支持秒级推送更新） */
+  githubWebhookSecret: (process.env.GITHUB_WEBHOOK_SECRET || '').trim(),
+
+  /** 可选 GitHub Release 附件下载加速前缀（国内服务器可选配，仍强制执行官方 SHA-256 防篡改校验） */
+  githubDownloadProxyPrefix: (process.env.GITHUB_DOWNLOAD_PROXY || '').trim().replace(/\/+$/, ''),
 };
 
 /**

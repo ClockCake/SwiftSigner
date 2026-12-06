@@ -8,10 +8,33 @@ struct SettingsView: View {
     @State private var storageUsageText: String = "计算中..."
     @State private var showClearAllConfirm = false
     @State private var toastMessage: String?
+    @State private var activeCertSheet: CertificateSheetContext?
+
+    private var activeCertificate: CertificateProfile? {
+        store.certificates.first { $0.id == store.selectedCertificateID } ?? store.certificates.first
+    }
 
     private var isHTTPSValid: Bool {
         let trimmed = store.relayServerURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return trimmed.hasPrefix("https://") && trimmed.count > "https://".count
+    }
+
+    /// 应用对外短版本号（优先读取 Info.plist 的 CFBundleShortVersionString）
+    private var appShortVersion: String {
+        let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return raw.isEmpty ? "1.0.2" : raw
+    }
+
+    /// 应用内部构建号（读取 Info.plist 的 CFBundleVersion）
+    private var appBuildVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// 完整版本展示文本（如 v1.0.2 (Build 3)）
+    private var appVersionDetailText: String {
+        appBuildVersion.isEmpty ? "v\(appShortVersion)" : "v\(appShortVersion) (Build \(appBuildVersion))"
     }
 
     var body: some View {
@@ -82,6 +105,11 @@ struct SettingsView: View {
             } message: {
                 Text("已导入的签名证书不会受到影响。")
             }
+            .sheet(item: $activeCertSheet) { sheetCtx in
+                CertificateImportSheet(context: sheetCtx) { cert in
+                    toastMessage = "已启用证书「\(cert.name)」作为当前默认签名证书。"
+                }
+            }
         }
     }
 
@@ -108,39 +136,62 @@ struct SettingsView: View {
     private var webBootstrapGlassCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("网页预置默认证书", systemImage: "icloud.and.arrow.down.fill")
+                Label("签名证书与预置凭据", systemImage: "icloud.and.arrow.down.fill")
                     .font(.subheadline.bold())
                 Spacer()
-                Text(store.hasEmbeddedWebCertificate ? "已内置" : "未内置")
+                Text(store.hasEmbeddedWebCertificate ? "已内置默认包" : "自由导入")
                     .font(.caption2.bold())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background((store.hasEmbeddedWebCertificate ? Color.cyan : Color.secondary).opacity(0.18))
-                    .foregroundStyle(store.hasEmbeddedWebCertificate ? .cyan : .secondary)
+                    .background((store.hasEmbeddedWebCertificate ? Color.cyan : Color.blue).opacity(0.18))
+                    .foregroundStyle(store.hasEmbeddedWebCertificate ? .cyan : .blue)
                     .clipShape(Capsule())
+            }
+
+            if let current = activeCertificate {
+                Text("当前正在使用：\(current.name)（\(current.isBuiltInFromWeb ? "网页预置" : "自定义导入")）")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
             }
 
             Text(
                 store.hasEmbeddedWebCertificate
-                    ? "当前安装包已内置您在网页端上传的签名证书与服务器地址，打开即免二次导入。若您不慎删除了默认证书，可随时点击下方按钮恢复。"
-                    : "若通过自有网页上传证书重签安装本应用，您上传的证书会自动预置到包内，打开 App 即可免导入直接签名。"
+                    ? "网页预置证书仅作为首次免导入默认项，不会限制更换。您可随时导入或替换任意自定义 .p12 与 .mobileprovision 证书，也可一键恢复网页预置证书。"
+                    : "您可随时导入或切换多套自有 .p12 与 .mobileprovision 证书；若通过网页重签安装本应用，上传的证书也会随包自动挂载。"
             )
             .font(.caption2)
             .foregroundStyle(.secondary)
 
-            if store.hasEmbeddedWebCertificate {
+            HStack(spacing: 10) {
                 Button {
-                    if (try? store.restoreEmbeddedBootstrapCertificate()) != nil {
-                        toastMessage = "已成功恢复网页随包预置证书并设为默认。"
+                    if let current = activeCertificate {
+                        activeCertSheet = .replaceCertificate(current)
+                    } else {
+                        activeCertSheet = .addNew
                     }
                 } label: {
-                    Label("重新恢复随包预置证书", systemImage: "arrow.counterclockwise")
+                    Label("导入 / 更换证书", systemImage: "arrow.triangle.2.circlepath")
                         .font(.caption.bold())
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .liquidGlassCapsule(interactive: true, tint: .cyan)
+                        .liquidGlassCapsule(interactive: true, tint: .blue)
                 }
                 .buttonStyle(.plain)
+
+                if store.hasEmbeddedWebCertificate {
+                    Button {
+                        if (try? store.restoreEmbeddedBootstrapCertificate()) != nil {
+                            toastMessage = "已成功恢复网页随包预置证书并设为默认。"
+                        }
+                    } label: {
+                        Label("恢复随包预置证书", systemImage: "arrow.counterclockwise")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .liquidGlassCapsule(interactive: true, tint: .cyan)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(18)
@@ -267,10 +318,22 @@ struct SettingsView: View {
 
     private var aboutGlassCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("关于 翎签 · SwiftPlume", systemImage: "info.circle.fill")
-                .font(.subheadline.bold())
+            HStack {
+                Label("关于 翎签 · SwiftPlume", systemImage: "info.circle.fill")
+                    .font(.subheadline.bold())
+                Spacer()
+                Text("v\(appShortVersion)")
+                    .font(.caption2.bold().monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.blue.opacity(0.16))
+                    .foregroundStyle(Color.blue)
+                    .clipShape(Capsule())
+            }
             LabeledContent("应用名称", value: "翎签 (SwiftPlume)")
                 .font(.caption)
+            LabeledContent("当前版本", value: appVersionDetailText)
+                .font(.caption.monospacedDigit())
             LabeledContent("平台适配", value: "iOS / iPadOS 18+ · iPhone Duo & iPad")
                 .font(.caption)
             LabeledContent("外设交互", value: "分屏拖拽 · 触控板悬停 · 妙控键盘快捷键")

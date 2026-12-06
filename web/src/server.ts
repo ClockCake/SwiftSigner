@@ -1,12 +1,13 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
 import { config } from './config';
 import { downloadRouter } from './routes/download';
 import { relayRouter } from './routes/relay';
+import { releaseRouter } from './routes/release';
 import { signRouter } from './routes/sign';
 import { ensureTempDirectories, purgeExpiredFiles, startCleanupScheduler } from './services/cleanup';
+import { getMotherReleaseStatus, initMotherReleaseSync } from './services/releaseSync';
 
 export function createApp(): express.Express {
   const app = express();
@@ -15,23 +16,36 @@ export function createApp(): express.Express {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        // 仅当收到 GitHub Webhook 签名请求头时保留原始请求体供 HMAC 验签
+        if (req.headers['x-hub-signature-256']) {
+          (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+        }
+      },
+    })
+  );
 
   // 托管移动端优先的在线签名分发前端静态资源
   const publicDir = path.resolve(__dirname, '../public');
   app.use(express.static(publicDir));
 
-  // 健康检查接口（不暴露敏感配置）
+  // 健康检查与母包版本状态探针（不暴露敏感配置）
   app.get('/api/health', (_req, res) => {
-    const motherReady = fs.existsSync(config.motherIpaPath);
+    const releaseStatus = getMotherReleaseStatus();
+    res.set('Cache-Control', 'no-store');
     res.json({
       ok: true,
-      motherIpaReady: motherReady,
+      motherIpaReady: releaseStatus.ready,
       ttlSeconds: Math.floor(config.tokenTtlMs / 1000),
+      release: releaseStatus,
     });
   });
 
   // 业务 API 与 OTA 下载路由
+  app.use('/api', releaseRouter);
   app.use('/api', signRouter);
   app.use('/api', relayRouter);
   app.use('/dl', downloadRouter);
@@ -67,12 +81,21 @@ async function bootstrap(): Promise<void> {
   await ensureTempDirectories();
   await purgeExpiredFiles();
   startCleanupScheduler();
+  await initMotherReleaseSync();
 
   const app = createApp();
   app.listen(config.port, () => {
-    const motherExists = fs.existsSync(config.motherIpaPath);
+    const releaseStatus = getMotherReleaseStatus();
     console.log(`[SwiftSigner Web] 服务已启动 -> 端口 ${config.port}`);
-    console.log(`[SwiftSigner Web] 未签名母包状态: ${motherExists ? '已就绪' : `未检测到 (${config.motherIpaPath})`}`);
+    console.log(
+      `[SwiftSigner Web] 当前未签名母包状态: ${
+        releaseStatus.ready
+          ? `已就绪 (${releaseStatus.tagName}, 来源: ${releaseStatus.source})`
+          : releaseStatus.syncing
+            ? `正在从 GitHub (${config.githubRepo}) 自动拉取最新 Release...`
+            : '尚未就绪'
+      }`
+    );
   });
 }
 

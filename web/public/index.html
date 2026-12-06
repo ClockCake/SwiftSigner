@@ -67,6 +67,49 @@
       <p class="hero__desc">
         使用您自己的 <code>.p12</code> 与 <code>.mobileprovision</code> 现场重签签名器母包，安装完成后即可在手机本地离线重签任意第三方 IPA 并追踪证书剩余时长。
       </p>
+
+      <!-- 最新 GitHub Release 母包状态与直链下载栏 -->
+      <div class="release-bar" id="releaseBar" aria-live="polite">
+        <div class="release-bar__info">
+          <div class="release-bar__title-row">
+            <span class="release-bar__label">当前服务端母包</span>
+            <span class="release-bar__version mono" id="releaseVersionBadge">检测中...</span>
+            <span class="release-bar__source" id="releaseSourceBadge" hidden>GitHub Release</span>
+          </div>
+          <p class="release-bar__meta" id="releaseMetaText">正在同步检查最新版本信息...</p>
+        </div>
+
+        <div class="release-bar__actions">
+          <button
+            type="button"
+            id="syncReleaseBtn"
+            class="release-icon-btn"
+            title="立即检查并同步 GitHub Release 最新版本"
+            aria-label="检查并同步最新版本"
+          >
+            <svg id="syncReleaseIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+              <path d="M3 3v5h5"></path>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path>
+              <path d="M16 16h5v5"></path>
+            </svg>
+          </button>
+
+          <a
+            id="directDownloadLink"
+            href="/api/release/latest.ipa"
+            class="release-dl-btn is-disabled"
+            aria-disabled="true"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" x2="12" y1="15" y2="3"></line>
+            </svg>
+            <span>未签名 IPA</span>
+          </a>
+        </div>
+      </div>
     </section>
 
     <!-- 核心表单卡片 -->
@@ -161,12 +204,12 @@
                   placeholder="请输入导出 .p12 时设置的密码（无密码可留空）"
                   autocomplete="off"
                 />
-                <button type="button" id="togglePwdBtn" class="pwd-toggle-btn" aria-label="显示或隐藏密码">
-                  <svg id="eyeOpenIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <button type="button" id="togglePwdBtn" class="pwd-toggle-btn" aria-label="显示或隐藏密码" aria-pressed="false">
+                  <svg id="eyeOpenIcon" class="icon-eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
                     <circle cx="12" cy="12" r="3"></circle>
                   </svg>
-                  <svg id="eyeOffIcon" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg id="eyeOffIcon" class="icon-eye-off" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path>
                     <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path>
                     <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path>
@@ -192,7 +235,7 @@
             <label for="embedCertCheckbox" class="embed-switch-card">
               <div class="embed-switch-card__body">
                 <div class="embed-switch-card__title-row">
-                  <span>随包预置为 App 内默认证书</span>
+                  <span class="embed-switch-card__title">随包预置为 App 内默认证书</span>
                   <span class="embed-badge">免二次导入</span>
                 </div>
                 <p>用 AES-256-GCM 随包封装此证书与当前服务器地址，安装后打开 App 即自动激活，无需再手动导入。</p>
@@ -237,7 +280,7 @@
             </svg>
           </div>
           <div>
-            <h3>母包重签完成，准备就绪</h3>
+            <h3 id="resHeadTitle">母包重签完成，准备就绪</h3>
             <p>点击下方按钮后，在系统弹窗中确认“安装”，返回手机桌面查看安装进度。</p>
           </div>
         </div>

@@ -10,6 +10,11 @@
   const safariWarningText = document.getElementById('safariWarningText');
   const serverStatusDot = document.getElementById('serverStatusDot');
   const serverStatusText = document.getElementById('serverStatusText');
+  const releaseVersionBadge = document.getElementById('releaseVersionBadge');
+  const releaseSourceBadge = document.getElementById('releaseSourceBadge');
+  const releaseMetaText = document.getElementById('releaseMetaText');
+  const syncReleaseBtn = document.getElementById('syncReleaseBtn');
+  const directDownloadLink = document.getElementById('directDownloadLink');
 
   const signForm = document.getElementById('signForm');
   const p12Slot = document.getElementById('p12Slot');
@@ -45,6 +50,7 @@
   const submitBtnText = document.getElementById('submitBtnText');
 
   const resultSection = document.getElementById('resultSection');
+  const resHeadTitle = document.getElementById('resHeadTitle');
   const otaInstallLink = document.getElementById('otaInstallLink');
   const resTeamName = document.getElementById('resTeamName');
   const resRemainDays = document.getElementById('resRemainDays');
@@ -53,7 +59,9 @@
 
   let isProvisionExpired = false;
   let isSubmitting = false;
+  let isSyncingRelease = false;
   let countdownTimer = null;
+  let healthPollTimer = null;
 
   // 1. 初始化明暗外观主题
   function initTheme() {
@@ -88,18 +96,118 @@
     }
   }
 
-  // 3. 检查服务端与未签名母包就绪状态
+  // 3. 渲染与轮询服务端最新母包状态（自动同步 GitHub Release 最新版）
+  function renderReleaseStatus(release, motherIpaReadyFallback) {
+    const isReady = release ? Boolean(release.ready) : Boolean(motherIpaReadyFallback);
+    const isSyncing = Boolean(release && release.syncing);
+
+    serverStatusDot.classList.remove('status-dot--warn', 'status-dot--sync');
+
+    if (isReady && release) {
+      const tag = release.tagName || `v${release.version || '1.0.0'}`;
+      serverStatusText.textContent = `零证书留存 · 已同步最新母包 ${tag}`;
+
+      releaseVersionBadge.textContent = tag;
+      releaseVersionBadge.className = 'release-bar__version mono release-bar__version--ready';
+
+      if (releaseSourceBadge) {
+        releaseSourceBadge.hidden = false;
+        releaseSourceBadge.textContent = release.source === 'github' ? 'GitHub 最新版' : '本地母包';
+      }
+
+      const metaParts = [];
+      if (typeof release.fileSize === 'number' && release.fileSize > 0) {
+        metaParts.push(formatBytes(release.fileSize));
+      }
+      if (release.publishedAt) {
+        const pubDate = new Date(release.publishedAt);
+        if (!Number.isNaN(pubDate.getTime())) {
+          metaParts.push(`发布于 ${pubDate.toLocaleDateString('zh-CN')}`);
+        }
+      }
+      metaParts.push(release.autoSyncEnabled ? '自动替换旧版' : '固定版本');
+      releaseMetaText.textContent = metaParts.join(' · ');
+
+      directDownloadLink.classList.remove('is-disabled');
+      directDownloadLink.setAttribute('aria-disabled', 'false');
+      directDownloadLink.href = `/api/release/latest.ipa?v=${encodeURIComponent(release.version || '')}`;
+    } else if (isSyncing) {
+      serverStatusDot.classList.add('status-dot--sync');
+      serverStatusText.textContent = '正在从 GitHub Release 自动拉取最新母包...';
+
+      releaseVersionBadge.textContent = '同步中...';
+      releaseVersionBadge.className = 'release-bar__version mono';
+      if (releaseSourceBadge) releaseSourceBadge.hidden = true;
+      releaseMetaText.textContent = `正在从 ${release?.repo || 'GitHub'} 下载并校验最新未签名母包，请稍候...`;
+
+      directDownloadLink.classList.add('is-disabled');
+      directDownloadLink.setAttribute('aria-disabled', 'true');
+    } else {
+      serverStatusDot.classList.add('status-dot--warn');
+      serverStatusText.textContent = '服务端运行中 · 待同步或放置最新未签名母包';
+
+      releaseVersionBadge.textContent = '未就绪';
+      releaseVersionBadge.className = 'release-bar__version mono release-bar__version--warn';
+      if (releaseSourceBadge) releaseSourceBadge.hidden = true;
+      releaseMetaText.textContent =
+        release?.lastSyncError || '尚未检测到可用母包，点击右侧刷新按钮可重试从 GitHub Release 拉取。';
+
+      directDownloadLink.classList.add('is-disabled');
+      directDownloadLink.setAttribute('aria-disabled', 'true');
+    }
+
+    // 若服务端正在后台首次拉取母包，自动短轮询直至就绪
+    if (isSyncing && !isReady) {
+      if (!healthPollTimer) {
+        healthPollTimer = setTimeout(() => {
+          healthPollTimer = null;
+          void checkServerHealth();
+        }, 2500);
+      }
+    } else if (healthPollTimer) {
+      clearTimeout(healthPollTimer);
+      healthPollTimer = null;
+    }
+  }
+
   async function checkServerHealth() {
     try {
       const resp = await fetch('/api/health', { cache: 'no-store' });
       if (!resp.ok) return;
       const data = await resp.json();
-      if (data && data.motherIpaReady === false) {
-        serverStatusDot.classList.add('status-dot--warn');
-        serverStatusText.textContent = '服务端运行中 · 待放置未签名母包 (mother.ipa)';
-      }
+      renderReleaseStatus(data?.release || null, data?.motherIpaReady);
     } catch {
       // 忽略离线探针异常
+    }
+  }
+
+  async function handleManualReleaseSync() {
+    if (isSyncingRelease) return;
+    isSyncingRelease = true;
+    syncReleaseBtn.disabled = true;
+    syncReleaseBtn.classList.add('is-spinning');
+    releaseMetaText.textContent = '正在连接 GitHub Releases 检查是否有新版本...';
+
+    try {
+      const resp = await fetch('/api/release/sync', { method: 'POST' });
+      const payload = await resp.json().catch(() => null);
+      if (payload?.release) {
+        renderReleaseStatus(payload.release, payload.release.ready);
+        if (payload.updated && payload.release.tagName) {
+          const fromText = payload.previousVersion ? `v${payload.previousVersion} → ` : '';
+          releaseMetaText.textContent = `已自动替换升级至最新版 ${fromText}${payload.release.tagName}！`;
+        } else if (payload.release.ready) {
+          releaseMetaText.textContent = `当前已是 GitHub 最新版本 (${payload.release.tagName})，无需替换。`;
+        }
+      } else if (payload?.error) {
+        releaseMetaText.textContent = payload.error;
+      }
+    } catch {
+      releaseMetaText.textContent = '检查更新请求失败，请稍后重试。';
+    } finally {
+      isSyncingRelease = false;
+      syncReleaseBtn.disabled = false;
+      syncReleaseBtn.classList.remove('is-spinning');
     }
   }
 
@@ -279,11 +387,14 @@
     togglePwdBtn.addEventListener('click', () => {
       const isPwd = passwordInput.type === 'password';
       passwordInput.type = isPwd ? 'text' : 'password';
-      eyeOpenIcon.hidden = isPwd;
-      eyeOffIcon.hidden = !isPwd;
+      togglePwdBtn.classList.toggle('is-visible', isPwd);
+      togglePwdBtn.setAttribute('aria-pressed', String(isPwd));
+      eyeOpenIcon.toggleAttribute('hidden', isPwd);
+      eyeOffIcon.toggleAttribute('hidden', !isPwd);
     });
 
     signForm.addEventListener('submit', handleFormSubmit);
+    syncReleaseBtn?.addEventListener('click', handleManualReleaseSync);
   }
 
   // 7. 启动 15 分钟临时下载链接倒计时
@@ -362,7 +473,12 @@
         throw new Error(payload.error || `重签失败 (HTTP ${response.status})`);
       }
 
-      // 渲染签名结果卡片
+      // 渲染签名结果卡片（包含重签使用的最新母包版本号）
+      if (resHeadTitle) {
+        resHeadTitle.textContent = payload.appVersion
+          ? `母包 v${payload.appVersion} 重签完成，准备就绪`
+          : '母包重签完成，准备就绪';
+      }
       resTeamName.textContent = payload.certInfo?.teamName || '-';
       resRemainDays.textContent =
         typeof payload.certInfo?.remainingDays === 'number'

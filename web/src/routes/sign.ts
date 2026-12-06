@@ -9,6 +9,7 @@ import { prepareMotherStageWithEmbeddedCert } from '../services/bootstrapInjecto
 import { generateDownloadToken, registerArtifact } from '../services/cleanup';
 import { buildItmsServicesUrl } from '../services/manifest';
 import { parseAndValidateProvision, ProvisionValidationError } from '../services/provision';
+import { ensureLatestMotherIpaReady } from '../services/releaseSync';
 import { ensureMotherIpaExists, runZSignOnMotherIpa, ZSignExecutionError } from '../services/zsignRunner';
 
 export const signRouter = Router();
@@ -130,17 +131,18 @@ signRouter.post(
         ? config.defaultBundleId
         : provInfo.explicitBundleId || config.defaultBundleId;
 
-      // 校验未签名母包是否就绪
-      await ensureMotherIpaExists(config.motherIpaPath);
+      // 校验并确保最新未签名母包已就绪（若本地尚未拉取则自动向 GitHub Release 同步最新版）
+      const { ipaPath: activeMotherIpaPath, version: activeMotherVersion } = await ensureLatestMotherIpaReady();
+      await ensureMotherIpaExists(activeMotherIpaPath);
 
       const baseUrl = resolvePublicBaseUrl(req);
-      let zsignInputPath = config.motherIpaPath;
+      let zsignInputPath = activeMotherIpaPath;
 
       // 2. 如启用随包预置，先解包母包并向 .app/EmbeddedBootstrapCert 写入加密凭据与自有服务器地址
       if (shouldEmbedCert) {
         stageDir = path.join(config.tempRootDir, 'uploads', `stage_${crypto.randomUUID()}`);
         zsignInputPath = await prepareMotherStageWithEmbeddedCert({
-          motherIpaPath: config.motherIpaPath,
+          motherIpaPath: activeMotherIpaPath,
           stageDir,
           p12Path: p12File.path,
           provisionPath: provisionFile.path,
@@ -164,7 +166,7 @@ signRouter.post(
           password,
           provisionPath: provisionFile.path,
           inputPath: zsignInputPath,
-          motherIpaPathForCheck: config.motherIpaPath,
+          motherIpaPathForCheck: activeMotherIpaPath,
           outputIpaPath,
           targetBundleId,
           customAppName: customNameRaw ? appTitle : undefined,
@@ -177,13 +179,13 @@ signRouter.post(
       // 响应返回前立即物理擦除原始证书上传目录与母包解包暂存目录
       await cleanSensitiveTempDirs();
 
-      // 5. 注册 15 分钟有效期的临时下载 Token
+      // 5. 注册 15 分钟有效期的临时下载 Token（动态绑定最新母包版本号）
       registerArtifact({
         token,
         ipaPath: outputIpaPath,
         artifactDir,
         bundleId: targetBundleId,
-        version: config.defaultAppVersion,
+        version: activeMotherVersion,
         title: appTitle,
       });
 
@@ -195,6 +197,7 @@ signRouter.post(
         token,
         installUrl,
         manifestUrl,
+        appVersion: activeMotherVersion,
         embeddedInApp: shouldEmbedCert,
         certInfo: {
           teamName: provInfo.teamName,

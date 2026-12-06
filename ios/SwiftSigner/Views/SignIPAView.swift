@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// IPA 重签名工作台：支持源 IPA 导入列表、原生左滑删除、安装完成后自动清理置灰、iPad 分屏拖拽与双栏工作台
+/// IPA 重签名工作台：支持本地文件/远程 URL 双通道导入 IPA、原地切换或更换签名证书、iPad 分屏拖拽与双栏工作台
 struct SignIPAView: View {
     @EnvironmentObject private var store: SignerStore
     @EnvironmentObject private var nav: NavigationCoordinator
@@ -10,10 +10,33 @@ struct SignIPAView: View {
 
     var onSignedSuccess: (() -> Void)? = nil
 
-    @State private var selectedDylibURL: URL?
+    // MARK: - 文件选择与动态库状态（isPresented 与 target 独立存储，避免关闭选择器时清空枚举）
+    enum FilePickTarget {
+        case ipa
+        case dylib
+    }
+
+    @State private var isShowingFileImporter = false
+    @State private var currentPickTarget: FilePickTarget = .ipa
+
+    @State private var stagedDylibURL: URL?
+    @State private var selectedDylibName: String?
+
+    // MARK: - 本地导入与远程 URL 下载状态
     @State private var isImportingIPA = false
     @State private var isIPADropTargeted = false
 
+    @State private var showRemoteURLPanel = false
+    @State private var remoteIPAURLInput: String = ""
+    @State private var isDownloadingRemoteIPA = false
+    @State private var remoteDownloadProgress: IPADownloadProgress?
+    @State private var remoteDownloadError: String?
+    @State private var remoteDownloadTask: Task<Void, Never>?
+
+    // MARK: - 证书快捷导入/更换弹窗状态
+    @State private var activeCertSheet: CertificateSheetContext?
+
+    // MARK: - 签名定制参数与状态
     @State private var customAppName: String = ""
     @State private var customBundleID: String = ""
     @State private var customVersion: String = ""
@@ -22,7 +45,6 @@ struct SignIPAView: View {
     @State private var removeExtensions: Bool = false
     @State private var enableFileSharing: Bool = false
 
-    @State private var activePicker: FilePickTarget?
     @State private var isSigning = false
     @State private var signingStageText: String = ""
     @State private var signingProgress: Double = 0
@@ -30,11 +52,6 @@ struct SignIPAView: View {
     @State private var isStatusError = false
     @State private var latestSignedRecord: SignedIPARecord?
     @State private var isInstallingLatest = false
-
-    enum FilePickTarget: Identifiable {
-        case ipa, dylib
-        var id: Int { hashValue }
-    }
 
     private var activeCert: CertificateProfile? {
         store.certificates.first { $0.id == store.selectedCertificateID } ?? store.certificates.first
@@ -48,6 +65,23 @@ struct SignIPAView: View {
             return matched
         }
         return store.importedRecords.first(where: { !store.isImportedIPACleaned($0) })
+    }
+
+    private var allowedContentTypesForCurrentPicker: [UTType] {
+        switch currentPickTarget {
+        case .ipa:
+            var types: [UTType] = [.archive, .zip, .data, .item]
+            if let ipaType = UTType(filenameExtension: "ipa"), !types.contains(ipaType) {
+                types.insert(ipaType, at: 0)
+            }
+            return types
+        case .dylib:
+            return [.data, .item]
+        }
+    }
+
+    private var isBusyWithIPA: Bool {
+        isImportingIPA || isDownloadingRemoteIPA
     }
 
     var body: some View {
@@ -107,64 +141,86 @@ struct SignIPAView: View {
             }
             .onChange(of: nav.triggerPickIPADialog) { _, shouldOpen in
                 if shouldOpen {
-                    activePicker = .ipa
                     nav.triggerPickIPADialog = false
+                    presentFilePicker(for: .ipa)
                 }
             }
             .fileImporter(
-                isPresented: Binding(
-                    get: { activePicker != nil },
-                    set: { if !$0 { activePicker = nil } }
-                ),
-                allowedContentTypes: [.data, .item]
+                isPresented: $isShowingFileImporter,
+                allowedContentTypes: allowedContentTypesForCurrentPicker
             ) { result in
-                let target = activePicker
-                activePicker = nil
                 switch result {
                 case .success(let url):
-                    switch target {
+                    switch currentPickTarget {
                     case .ipa:
                         handleSelectedIPA(url)
                     case .dylib:
-                        selectedDylibURL = url
-                    case .none:
-                        break
+                        handleSelectedDylib(url)
                     }
                 case .failure(let error):
                     isStatusError = true
                     statusMessage = "读取文件失败：\(error.localizedDescription)"
                 }
             }
+            .sheet(item: $activeCertSheet) { sheetContext in
+                CertificateImportSheet(context: sheetContext) { updatedCert in
+                    store.selectedCertificateID = updatedCert.id
+                    if let selected = selectedImportedIPA, selected.hasPlugIns, !updatedCert.isWildcard {
+                        removeExtensions = true
+                    }
+                }
+            }
         }
     }
 
-    // MARK: - 模块化液态玻璃面板
+    // MARK: - 1. 源 IPA 导入与远程 URL 下载面板
 
     private var ipaSourceGlassCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Label("1. 导入的源 IPA 列表", systemImage: "shippingbox.fill")
+                Label("1. 导入源 IPA", systemImage: "shippingbox.fill")
                     .font(.subheadline.bold())
+                    .lineLimit(1)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 if isIPADropTargeted {
-                    Text("松手导入列表")
+                    Text("松手导入")
                         .font(.caption2.bold())
                         .foregroundStyle(.cyan)
                 }
 
+                // 远程 URL 下载入口
                 Button {
-                    activePicker = .ipa
+                    withAnimation(.snappy(duration: 0.22)) {
+                        remoteDownloadError = nil
+                        showRemoteURLPanel.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showRemoteURLPanel ? "chevron.up" : "link.badge.plus")
+                        Text("URL 下载")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .liquidGlassCapsule(interactive: true, tint: showRemoteURLPanel ? .cyan : nil)
+                }
+                .buttonStyle(.plain)
+                .disabled(isDownloadingRemoteIPA)
+
+                // 本地文件选择入口
+                Button {
+                    presentFilePicker(for: .ipa)
                 } label: {
                     HStack(spacing: 4) {
                         if isImportingIPA {
                             ProgressView()
                                 .controlSize(.mini)
                         } else {
-                            Image(systemName: "plus")
+                            Image(systemName: "folder.badge.plus")
                         }
-                        Text(isImportingIPA ? "导入中..." : "导入 IPA")
+                        Text(isImportingIPA ? "读取中..." : "本地导入")
                             .font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 10)
@@ -172,48 +228,16 @@ struct SignIPAView: View {
                     .liquidGlassCapsule(interactive: true, tint: .blue)
                 }
                 .buttonStyle(.plain)
-                .disabled(isImportingIPA)
+                .disabled(isBusyWithIPA)
+            }
+
+            // 远程 URL 下载展开面板
+            if showRemoteURLPanel || isDownloadingRemoteIPA {
+                remoteDownloadInlinePanel
             }
 
             if store.importedRecords.isEmpty {
-                Button {
-                    activePicker = .ipa
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "doc.badge.plus")
-                            .font(.title3)
-                            .foregroundStyle(.blue)
-                            .frame(width: 40, height: 40)
-                            .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(isImportingIPA ? "正在解析并导入 IPA..." : "点击导入或从分屏直接拖入 .ipa")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text("支持系统“分享到 翎签”、iPad 拖拽与 ⌘O 快捷导入")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        if isImportingIPA {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(12)
-                    .background(
-                        (isIPADropTargeted ? Color.cyan.opacity(0.16) : Color.primary.opacity(0.05)),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
-                    .hoverEffect(.highlight)
-                }
-                .buttonStyle(.plain)
+                emptyIPASourcePrompt
             } else {
                 let rowHeight: CGFloat = 72
                 let listHeight = min(CGFloat(store.importedRecords.count) * rowHeight, 4 * rowHeight + 24)
@@ -230,7 +254,7 @@ struct SignIPAView: View {
                             onTap: {
                                 if isCleaned {
                                     isStatusError = false
-                                    statusMessage = "「\(item.appName)」原包已在安装完成后自动删除并置灰保留记录；如需重签请重新导入 IPA。"
+                                    statusMessage = "「\(item.appName)」原包已在安装完成后自动删除并置灰保留记录；如需重签请重新导入或下载 IPA。"
                                 } else {
                                     withAnimation(.snappy(duration: 0.2)) {
                                         store.selectedImportedIPAID = item.id
@@ -296,7 +320,7 @@ struct SignIPAView: View {
             Label(
                 store.autoCleanIPAAfterInstall
                     ? "已开启“安装后自动清理 IPA”：应用安装完成后将自动删除原包并置灰保留记录。"
-                    : "条目支持左滑删除；前往“设置”开启“安装后自动清理 IPA”可在安装后自动删包并置灰留存记录。",
+                    : "支持本地文件、远程直链下载与系统分享导入；左滑可删除条目。",
                 systemImage: store.autoCleanIPAAfterInstall ? "checkmark.seal.fill" : "hand.draw.fill"
             )
             .font(.caption2)
@@ -306,58 +330,437 @@ struct SignIPAView: View {
         .liquidGlassCard(cornerRadius: 22, tint: isIPADropTargeted ? .cyan : nil)
     }
 
-    private var certificateSelectionGlassCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("2. 签名证书", systemImage: "checkmark.seal.fill")
-                    .font(.subheadline.bold())
-                Spacer()
-                if activeCert?.isBuiltInFromWeb == true {
-                    Text("已自动选用网页上传证书")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.cyan.opacity(0.18))
-                        .foregroundStyle(.cyan)
-                        .clipShape(Capsule())
+    /// 远程 URL 输入与流式下载进度内嵌面板
+    private var remoteDownloadInlinePanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "globe")
+                    .font(.subheadline)
+                    .foregroundStyle(.cyan)
+
+                TextField("输入或粘贴 .ipa 远程直链 (http / https)", text: $remoteIPAURLInput)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.subheadline)
+                    .disabled(isDownloadingRemoteIPA)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        startRemoteIPADownload()
+                    }
+
+                if !remoteIPAURLInput.isEmpty && !isDownloadingRemoteIPA {
+                    Button {
+                        remoteIPAURLInput = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !isDownloadingRemoteIPA {
+                    Button {
+                        if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !clip.isEmpty {
+                            remoteIPAURLInput = clip
+                            remoteDownloadError = nil
+                        }
+                    } label: {
+                        Text("粘贴")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.cyan.opacity(0.16), in: Capsule())
+                            .foregroundStyle(.cyan)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            if isDownloadingRemoteIPA {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(remoteDownloadProgress?.formattedProgressText ?? "正在连接远程服务器并读取 IPA...")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("取消下载") {
+                            cancelRemoteIPADownload()
+                        }
+                        .font(.caption2.bold())
+                        .foregroundStyle(.red)
+                        .buttonStyle(.plain)
+                    }
+
+                    if let fraction = remoteDownloadProgress?.fractionCompleted {
+                        ProgressView(value: fraction, total: 1.0)
+                            .tint(.cyan)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(.cyan)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        startRemoteIPADownload()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.circle.fill")
+                            Text("下载到本地并导入")
+                                .font(.caption.bold())
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .liquidGlassCapsule(interactive: true, tint: .cyan)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(remoteIPAURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isImportingIPA)
+                    .opacity(remoteIPAURLInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            remoteDownloadError = nil
+                            showRemoteURLPanel = false
+                        }
+                    } label: {
+                        Text("收起")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
-            if store.certificates.isEmpty {
-                Label("尚未检测到可用证书，请前往“证书”页面导入或恢复网页默认证书。", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            } else {
-                Picker("选择签名证书", selection: Binding(
-                    get: { activeCert?.id ?? UUID() },
-                    set: { store.selectedCertificateID = $0 }
-                )) {
-                    ForEach(store.certificates) { cert in
-                        Text("\(cert.name)（\(cert.remainingTimeText)）")
-                            .tag(cert.id)
+            if let remoteDownloadError {
+                Label(remoteDownloadError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .background(Color.cyan.opacity(0.07), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.cyan.opacity(0.25), lineWidth: 0.8)
+        )
+    }
+
+    /// 尚无导入记录时的双入口引导区
+    private var emptyIPASourcePrompt: some View {
+        VStack(spacing: 8) {
+            Button {
+                presentFilePicker(for: .ipa)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.title3)
+                        .foregroundStyle(.blue)
+                        .frame(width: 40, height: 40)
+                        .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isImportingIPA ? "正在读取并解析本地 IPA..." : "从手机“文件”选择本地 .ipa")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text("支持系统“分享到 翎签”、iPad 分屏拖入与 ⌘O 导入")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+
+                    Spacer()
+
+                    if isImportingIPA {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .pickerStyle(.menu)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                .padding(12)
+                .background(
+                    (isIPADropTargeted ? Color.cyan.opacity(0.16) : Color.primary.opacity(0.05)),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .hoverEffect(.highlight)
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusyWithIPA)
 
-                if let cert = activeCert {
-                    if cert.status == .expired {
-                        Label("当前证书已过期，禁止执行签名。", systemImage: "xmark.octagon.fill")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    } else if let explicitID = cert.explicitBundleID {
-                        Label("显式 App ID 证书：留空时将自动对齐 Bundle ID 为 \(explicitID)", systemImage: "info.circle.fill")
-                            .font(.caption2)
+            if !showRemoteURLPanel && !isDownloadingRemoteIPA {
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        remoteDownloadError = nil
+                        showRemoteURLPanel = true
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.doc.fill")
+                            .font(.title3)
+                            .foregroundStyle(.cyan)
+                            .frame(width: 40, height: 40)
+                            .background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("输入远程 URL 直链下载 .ipa")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("输入 http / https 链接直接下载 IPA 包体到本地")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                    .background(
+                        Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                    .hoverEffect(.highlight)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    // MARK: - 2. 签名证书选择与原地更换卡片（彻底解决长文本截断并支持自由更换证书）
+
+    private var certificateSelectionGlassCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Label("2. 签名证书", systemImage: "checkmark.seal.fill")
+                    .font(.subheadline.bold())
+
+                Spacer(minLength: 4)
+
+                // 原地更换/导入证书快捷菜单按钮
+                Menu {
+                    Button {
+                        activeCertSheet = .addNew
+                    } label: {
+                        Label("导入新证书 (.p12 + 描述文件)", systemImage: "plus.circle")
+                    }
+
+                    if let cert = activeCert {
+                        Button {
+                            activeCertSheet = .updateProvisionOnly(cert)
+                        } label: {
+                            Label("仅更换当前描述文件 (.mobileprovision)", systemImage: "doc.badge.arrow.up")
+                        }
+
+                        Button {
+                            activeCertSheet = .replaceCertificate(cert)
+                        } label: {
+                            Label("替换当前整套证书", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        nav.selectedTab = .certificates
+                    } label: {
+                        Label("前往“证书”页面管理全部", systemImage: "list.bullet.rectangle")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                        Text("更换 / 导入")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .liquidGlassCapsule(interactive: true, tint: .blue)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if store.certificates.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("尚未检测到可用证书，可立即导入自有 .p12 与 .mobileprovision 证书。", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            activeCertSheet = .addNew
+                        } label: {
+                            Label("手动导入证书", systemImage: "plus.circle.fill")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .liquidGlassCapsule(interactive: true, tint: .blue)
+                        }
+                        .buttonStyle(.plain)
+
+                        if store.hasEmbeddedWebCertificate {
+                            Button {
+                                _ = try? store.restoreEmbeddedBootstrapCertificate()
+                            } label: {
+                                Label("恢复网页预置证书", systemImage: "arrow.counterclockwise")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .liquidGlassCapsule(interactive: true, tint: .cyan)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            } else if let cert = activeCert {
+                // 使用自定义多行自适应 Menu 替代原生受限高度的 Picker，避免长证书名上下被裁剪
+                Menu {
+                    Section("切换已导入的签名证书") {
+                        ForEach(store.certificates) { item in
+                            Button {
+                                store.selectedCertificateID = item.id
+                                if let selected = selectedImportedIPA, selected.hasPlugIns, !item.isWildcard {
+                                    removeExtensions = true
+                                }
+                            } label: {
+                                HStack {
+                                    Text("\(item.name)（\(item.remainingTimeText)）")
+                                    if item.id == cert.id {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Section("更换或新增证书") {
+                        Button {
+                            activeCertSheet = .addNew
+                        } label: {
+                            Label("导入新证书并启用...", systemImage: "plus.circle")
+                        }
+
+                        Button {
+                            activeCertSheet = .updateProvisionOnly(cert)
+                        } label: {
+                            Label("仅更换描述文件 (.mobileprovision)...", systemImage: "doc.badge.arrow.up")
+                        }
+
+                        Button {
+                            activeCertSheet = .replaceCertificate(cert)
+                        } label: {
+                            Label("替换当前整套证书...", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                } label: {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: certStatusIcon(for: cert))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(certStatusColor(for: cert))
+                            .frame(width: 36, height: 36)
+                            .background(
+                                certStatusColor(for: cert).opacity(0.14),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(cert.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 6) {
+                                Text(cert.remainingTimeText)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(certStatusColor(for: cert))
+
+                                Text("·")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+
+                                Text(cert.isBuiltInFromWeb ? "网页默认" : "自定义导入")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((cert.isBuiltInFromWeb ? Color.cyan : Color.blue).opacity(0.15))
+                                    .foregroundStyle(cert.isBuiltInFromWeb ? .cyan : .blue)
+                                    .clipShape(Capsule())
+
+                                Text(cert.isWildcard ? "通配符" : "显式 ID")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption.bold())
                             .foregroundStyle(.blue)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if cert.status == .expired {
+                    Label("当前证书已过期，请点击右上角“更换 / 导入”切换有效证书。", systemImage: "xmark.octagon.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let explicitID = cert.explicitBundleID {
+                    Label("显式 App ID 证书：留空时将自动对齐 Bundle ID 为 \(explicitID)", systemImage: "info.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.blue)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
     }
+
+    private func certStatusColor(for cert: CertificateProfile) -> Color {
+        switch cert.status {
+        case .valid: return .blue
+        case .expiringSoon: return .orange
+        case .expired: return .red
+        }
+    }
+
+    private func certStatusIcon(for cert: CertificateProfile) -> String {
+        switch cert.status {
+        case .valid: return cert.isBuiltInFromWeb ? "sparkles" : "checkmark.seal.fill"
+        case .expiringSoon: return "exclamationmark.triangle.fill"
+        case .expired: return "xmark.octagon.fill"
+        }
+    }
+
+    // MARK: - 3. 自定义信息与 4. 高级选项
 
     private var customizationGlassCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -414,14 +817,14 @@ struct SignIPAView: View {
 
             HStack {
                 Button {
-                    activePicker = .dylib
+                    presentFilePicker(for: .dylib)
                 } label: {
                     HStack {
                         Image(systemName: "puzzlepiece.extension.fill")
                             .foregroundStyle(.indigo)
-                        Text(selectedDylibURL?.lastPathComponent ?? "点击选择或拖入 .dylib 动态库（可选）")
+                        Text(selectedDylibName ?? "点击选择或拖入 .dylib 动态库（可选）")
                             .font(.subheadline)
-                            .foregroundStyle(selectedDylibURL == nil ? .secondary : .primary)
+                            .foregroundStyle(selectedDylibName == nil ? .secondary : .primary)
                             .lineLimit(1)
                         Spacer()
                     }
@@ -429,9 +832,9 @@ struct SignIPAView: View {
                 }
                 .buttonStyle(.plain)
 
-                if selectedDylibURL != nil {
+                if stagedDylibURL != nil {
                     Button {
-                        selectedDylibURL = nil
+                        clearSelectedDylib()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
@@ -443,6 +846,8 @@ struct SignIPAView: View {
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
     }
+
+    // MARK: - 5. 提交签名与安装控制台
 
     private var actionConsoleGlassCard: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -469,13 +874,13 @@ struct SignIPAView: View {
             .keyboardShortcut(.return, modifiers: [.command])
             .disabled(
                 isSigning ||
-                isImportingIPA ||
+                isBusyWithIPA ||
                 selectedImportedIPA == nil ||
                 activeCert == nil ||
                 activeCert?.status == .expired
             )
             .opacity(
-                (isSigning || isImportingIPA || selectedImportedIPA == nil || activeCert == nil || activeCert?.status == .expired)
+                (isSigning || isBusyWithIPA || selectedImportedIPA == nil || activeCert == nil || activeCert?.status == .expired)
                     ? 0.5 : 1.0
             )
 
@@ -533,7 +938,12 @@ struct SignIPAView: View {
         }
     }
 
-    // MARK: - 导入、拖拽与重签逻辑
+    // MARK: - 导入、远程下载、拖拽与重签逻辑
+
+    private func presentFilePicker(for target: FilePickTarget) {
+        currentPickTarget = target
+        isShowingFileImporter = true
+    }
 
     private func handleDroppedFiles(_ urls: [URL]) -> Bool {
         var accepted = false
@@ -543,11 +953,40 @@ struct SignIPAView: View {
                 handleSelectedIPA(url)
                 accepted = true
             } else if ext == "dylib" || ext == "deb" {
-                selectedDylibURL = url
+                handleSelectedDylib(url)
                 accepted = true
             }
         }
         return accepted
+    }
+
+    private func handleSelectedDylib(_ url: URL) {
+        do {
+            let originalName = url.lastPathComponent
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("staged_dylib_\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let tempStaged = try store.stageSecurityScopedFile(url, prefix: "raw_dylib")
+            let namedDest = tempDir.appendingPathComponent(originalName)
+            try FileManager.default.moveItem(at: tempStaged, to: namedDest)
+
+            if let old = stagedDylibURL {
+                try? FileManager.default.removeItem(at: old.deletingLastPathComponent())
+            }
+            stagedDylibURL = namedDest
+            selectedDylibName = originalName
+        } catch {
+            isStatusError = true
+            statusMessage = "读取动态库失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func clearSelectedDylib() {
+        if let old = stagedDylibURL {
+            try? FileManager.default.removeItem(at: old.deletingLastPathComponent())
+        }
+        stagedDylibURL = nil
+        selectedDylibName = nil
     }
 
     private func handleSelectedIPA(_ url: URL) {
@@ -562,12 +1001,66 @@ struct SignIPAView: View {
                     removeExtensions = true
                 }
                 isStatusError = false
+                statusMessage = "已成功导入本地应用：\(imported.appName) v\(imported.version)（\(imported.formattedFileSize)）"
             } catch {
                 isStatusError = true
                 statusMessage = "导入 IPA 失败：\(error.localizedDescription)"
             }
             isImportingIPA = false
         }
+    }
+
+    private func startRemoteIPADownload() {
+        let trimmedURL = remoteIPAURLInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty, !isDownloadingRemoteIPA else { return }
+
+        remoteDownloadError = nil
+        statusMessage = nil
+        latestSignedRecord = nil
+        isDownloadingRemoteIPA = true
+        remoteDownloadProgress = nil
+
+        remoteDownloadTask = Task {
+            do {
+                let imported = try await store.downloadAndImportRemoteIPA(from: trimmedURL) { progress in
+                    Task { @MainActor in
+                        remoteDownloadProgress = progress
+                    }
+                }
+
+                if imported.hasPlugIns, activeCert?.isWildcard == false {
+                    removeExtensions = true
+                }
+
+                withAnimation(.snappy(duration: 0.22)) {
+                    remoteIPAURLInput = ""
+                    showRemoteURLPanel = false
+                    isStatusError = false
+                    statusMessage = "远程 IPA 下载并导入成功：\(imported.appName) v\(imported.version)（\(imported.formattedFileSize)）"
+                }
+            } catch is CancellationError {
+                remoteDownloadError = IPADownloadError.cancelled.localizedDescription
+            } catch let dlErr as IPADownloadError {
+                if case .cancelled = dlErr {
+                    remoteDownloadError = nil
+                } else {
+                    remoteDownloadError = dlErr.localizedDescription
+                }
+            } catch {
+                remoteDownloadError = error.localizedDescription
+            }
+
+            isDownloadingRemoteIPA = false
+            remoteDownloadProgress = nil
+            remoteDownloadTask = nil
+        }
+    }
+
+    private func cancelRemoteIPADownload() {
+        remoteDownloadTask?.cancel()
+        remoteDownloadTask = nil
+        isDownloadingRemoteIPA = false
+        remoteDownloadProgress = nil
     }
 
     private func startSigning() {
@@ -588,7 +1081,7 @@ struct SignIPAView: View {
                     customAppName: customAppName,
                     customBundleID: customBundleID,
                     customVersion: customVersion,
-                    dylibURL: selectedDylibURL,
+                    dylibURL: stagedDylibURL,
                     removeWatchApp: removeWatchApp,
                     removeExtensions: removeExtensions,
                     enableFileSharing: enableFileSharing,
