@@ -27,7 +27,7 @@ export const config = {
   defaultAppTitle: (process.env.DEFAULT_APP_TITLE || '翎签').trim(),
 
   /** 默认母包版本号 */
-  defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.2').trim(),
+  defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.4').trim(),
 
   /** 临时签名产物与上传缓存根目录 */
   tempRootDir: process.env.TEMP_DIR

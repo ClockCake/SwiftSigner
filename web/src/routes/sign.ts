@@ -126,10 +126,8 @@ signRouter.post(
       const shouldEmbedCert = embedRaw !== 'false' && embedRaw !== '0';
 
       // 1. 解析并校验 .mobileprovision 是否过期、识别通配符或显式 Bundle ID
-      const provInfo = await parseAndValidateProvision(provisionFile.path);
-      const targetBundleId = provInfo.isWildcard
-        ? config.defaultBundleId
-        : provInfo.explicitBundleId || config.defaultBundleId;
+      const provInfo = await parseAndValidateProvision(provisionFile.path, config.defaultBundleId);
+      const targetBundleId = provInfo.bundleId;
 
       // 校验并确保最新未签名母包已就绪（若本地尚未拉取则自动向 GitHub Release 同步最新版）
       const { ipaPath: activeMotherIpaPath, version: activeMotherVersion } = await ensureLatestMotherIpaReady();
@@ -169,6 +167,7 @@ signRouter.post(
           motherIpaPathForCheck: activeMotherIpaPath,
           outputIpaPath,
           targetBundleId,
+          signingEntitlements: provInfo.signingEntitlements,
           customAppName: customNameRaw ? appTitle : undefined,
         });
       } catch (signErr) {

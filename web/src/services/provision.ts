@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import plist from 'plist';
+import plist, { type PlistObject } from 'plist';
 
 /**
  * 服务端解析后的 .mobileprovision 关键信息
@@ -11,7 +11,8 @@ export interface ParsedProvision {
   uuid: string;
   applicationIdentifier: string;
   isWildcard: boolean;
-  explicitBundleId: string | null;
+  bundleId: string;
+  signingEntitlements?: PlistObject;
   creationDate: Date;
   expirationDate: Date;
   remainingDays: number;
@@ -34,7 +35,7 @@ export class ProvisionValidationError extends Error {
 /**
  * 从 .mobileprovision CMS 容器中提取内嵌 XML Plist 并校验有效期与 App ID
  */
-export async function parseAndValidateProvision(filePath: string): Promise<ParsedProvision> {
+export async function parseAndValidateProvision(filePath: string, defaultBundleId: string): Promise<ParsedProvision> {
   const buffer = await fs.readFile(filePath);
   const startMarker = Buffer.from('<plist', 'utf8');
   const endMarker = Buffer.from('</plist>', 'utf8');
@@ -84,24 +85,44 @@ export async function parseAndValidateProvision(filePath: string): Promise<Parse
   }
 
   const remainingDays = Math.max(0, Math.floor(diffMs / (24 * 3600 * 1000)));
-  const entitlements =
+  const entitlements: PlistObject =
     parsed.Entitlements && typeof parsed.Entitlements === 'object'
-      ? (parsed.Entitlements as Record<string, unknown>)
+      ? (parsed.Entitlements as PlistObject)
       : {};
-  const applicationIdentifier =
-    typeof entitlements['application-identifier'] === 'string'
-      ? (entitlements['application-identifier'] as string).trim()
-      : '*';
-
+  const rawIdentifier = entitlements['application-identifier'];
+  if (typeof rawIdentifier !== 'string' || !rawIdentifier.trim()) {
+    throw new ProvisionValidationError('描述文件缺少 application-identifier，无法确定签名 App ID。');
+  }
+  const applicationIdentifier = rawIdentifier.trim();
+  const separator = applicationIdentifier.indexOf('.');
+  const bundlePattern = applicationIdentifier.slice(separator + 1);
   const isWildcard = applicationIdentifier === '*' || applicationIdentifier.endsWith('.*');
-  let explicitBundleId: string | null = null;
+  const bundleId = isWildcard ? defaultBundleId : bundlePattern;
+  let signingEntitlements: PlistObject | undefined;
 
-  if (!isWildcard && applicationIdentifier.length > 0) {
-    if (teamId && applicationIdentifier.startsWith(`${teamId}.`)) {
-      explicitBundleId = applicationIdentifier.slice(teamId.length + 1);
-    } else {
-      const dotIdx = applicationIdentifier.indexOf('.');
-      explicitBundleId = dotIdx >= 0 ? applicationIdentifier.slice(dotIdx + 1) : applicationIdentifier;
+  if (isWildcard) {
+    // 旧描述文件的 App ID 前缀可能与 TeamIdentifier 不同。
+    const prefix = separator < 0 ? appIdPrefixes[0] : applicationIdentifier.slice(0, separator);
+    if (!prefix) {
+      throw new ProvisionValidationError('通配符描述文件缺少 App ID 前缀。');
+    }
+    if (!bundleId || bundleId.includes('*') || !bundleId.startsWith(bundlePattern.slice(0, -1))) {
+      throw new ProvisionValidationError(`服务器配置的 DEFAULT_BUNDLE_ID「${bundleId}」须为符合「${bundlePattern}」的具体包名。`);
+    }
+    const appId = `${prefix}.${bundleId}`;
+    signingEntitlements = { ...entitlements, 'application-identifier': appId };
+    const groups = entitlements['keychain-access-groups'];
+    if (Array.isArray(groups)) {
+      const concreteGroups = new Set<string>();
+      for (const group of groups) {
+        if (typeof group !== 'string') continue;
+        if (!group.endsWith('*')) {
+          concreteGroups.add(group);
+        } else if (appId.startsWith(group.slice(0, -1))) {
+          concreteGroups.add(appId);
+        }
+      }
+      signingEntitlements['keychain-access-groups'] = [...concreteGroups];
     }
   }
 
@@ -114,7 +135,8 @@ export async function parseAndValidateProvision(filePath: string): Promise<Parse
     uuid,
     applicationIdentifier,
     isWildcard,
-    explicitBundleId,
+    bundleId,
+    signingEntitlements,
     creationDate,
     expirationDate,
     remainingDays,

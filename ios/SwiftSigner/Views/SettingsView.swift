@@ -23,7 +23,7 @@ struct SettingsView: View {
     private var appShortVersion: String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "1.0.2" : raw
+        return raw.isEmpty ? "1.0.4" : raw
     }
 
     /// 应用内部构建号（读取 Info.plist 的 CFBundleVersion）
@@ -32,7 +32,7 @@ struct SettingsView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    /// 完整版本展示文本（如 v1.0.2 (Build 3)）
+    /// 完整版本展示文本（如 v1.0.4 (Build 4)）
     private var appVersionDetailText: String {
         appBuildVersion.isEmpty ? "v\(appShortVersion)" : "v\(appShortVersion) (Build \(appBuildVersion))"
     }

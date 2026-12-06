@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
+import plist, { type PlistObject } from 'plist';
 import { config } from '../config';
 
 /**
@@ -13,6 +14,7 @@ export interface ZSignExecOptions {
   motherIpaPathForCheck: string;
   outputIpaPath: string;
   targetBundleId: string;
+  signingEntitlements?: PlistObject;
   customAppName?: string;
 }
 
@@ -118,6 +120,13 @@ export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void>
       '-b',
       opts.targetBundleId,
     ];
+
+    if (opts.signingEntitlements) {
+      // 与本次请求上传的描述文件一起清理，也避免把权限文件打进 IPA。
+      const entitlementsPath = `${opts.provisionPath}.entitlements.plist`;
+      await fs.writeFile(entitlementsPath, plist.build(opts.signingEntitlements), { mode: 0o600 });
+      args.push('-e', entitlementsPath);
+    }
 
     const trimmedName = opts.customAppName?.trim();
     if (trimmedName) {
