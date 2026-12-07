@@ -9,11 +9,8 @@ export const config = {
   /** HTTP 监听端口 */
   port: Number(process.env.PORT || 3000),
 
-  /** 显式配置的公网 HTTPS 域名（不带尾斜杠） */
+  /** 显式配置的公网 HTTPS 根域名（不带尾斜杠） */
   publicBaseUrl: (process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, ''),
-
-  /** 供 iOS App 调用 /api/relay 时校验的共享密钥 */
-  appSecret: (process.env.APP_SECRET || '').trim(),
 
   /** 预置未签名母包路径 */
   motherIpaPath: process.env.MOTHER_IPA_PATH
@@ -27,7 +24,7 @@ export const config = {
   defaultAppTitle: (process.env.DEFAULT_APP_TITLE || '翎签').trim(),
 
   /** 默认母包版本号 */
-  defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.4').trim(),
+  defaultAppVersion: (process.env.DEFAULT_APP_VERSION || '1.0.5').trim(),
 
   /** 临时签名产物与上传缓存根目录 */
   tempRootDir: process.env.TEMP_DIR
@@ -42,9 +39,6 @@ export const config = {
 
   /** 证书与描述文件最大上传限制（5 MB） */
   maxCertFileSizeBytes: 5 * 1024 * 1024,
-
-  /** App 中转已签名 IPA 最大上传限制（默认 512 MB） */
-  maxRelayIpaSizeBytes: Math.max(10, Number(process.env.MAX_RELAY_IPA_MB || 512)) * 1024 * 1024,
 
   /** zsign 最大并发进程数 */
   maxConcurrentZsign: Math.max(1, Number(process.env.MAX_CONCURRENT_ZSIGN || 2)),

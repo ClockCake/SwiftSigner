@@ -147,7 +147,6 @@ signRouter.post(
           password,
           customName: provInfo.teamName,
           relayServerUrl: baseUrl,
-          relayAppSecret: config.appSecret || undefined,
         });
       }
 

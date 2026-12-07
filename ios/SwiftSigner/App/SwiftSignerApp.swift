@@ -3,7 +3,6 @@ import SwiftUI
 /// 应用主入口（支持全局明暗切换、iPad 多窗口台前调度与妙控键盘菜单快捷键）
 @main
 struct SwiftSignerApp: App {
-    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = SignerStore()
     @StateObject private var nav = NavigationCoordinator()
 
@@ -13,11 +12,6 @@ struct SwiftSignerApp: App {
                 .environmentObject(store)
                 .environmentObject(nav)
                 .preferredColorScheme(store.appearanceMode.preferredColorScheme)
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active {
-                store.resumePendingInstallMonitors()
-            }
         }
         .commands {
             CommandMenu("签名与导航") {

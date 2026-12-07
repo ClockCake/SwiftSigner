@@ -304,23 +304,32 @@ struct AdaptiveGlassCluster<Content: View>: View {
     }
 }
 
-/// 导航栏右上角快捷外观模式切换菜单（Light / Dark / 跟随系统）
+/// 导航栏右上角快捷浅色 / 深色外观一键互切按钮（点击直接切换，不弹菜单）
 struct ThemeQuickSwitchMenu: View {
     @Binding var mode: AppearanceMode
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isCurrentlyDark: Bool {
+        switch mode {
+        case .dark:
+            return true
+        case .light:
+            return false
+        case .system:
+            return colorScheme == .dark
+        }
+    }
 
     var body: some View {
-        Menu {
-            Picker("外观主题", selection: $mode) {
-                ForEach(AppearanceMode.allCases) { item in
-                    Label(item.title, systemImage: item.iconName)
-                        .tag(item)
-                }
+        Button {
+            withAnimation(.snappy(duration: 0.22)) {
+                mode = isCurrentlyDark ? .light : .dark
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: mode.iconName)
+                Image(systemName: isCurrentlyDark ? AppearanceMode.dark.iconName : AppearanceMode.light.iconName)
                     .font(.subheadline.weight(.semibold))
-                Text(mode.shortTitle)
+                Text(isCurrentlyDark ? AppearanceMode.dark.shortTitle : AppearanceMode.light.shortTitle)
                     .font(.caption.weight(.semibold))
             }
             .padding(.horizontal, 10)
@@ -328,7 +337,8 @@ struct ThemeQuickSwitchMenu: View {
             .liquidGlassCapsule(interactive: true)
             .hoverEffect(.highlight)
         }
-        .accessibilityLabel("切换浅色或深色外观模式")
+        .buttonStyle(.plain)
+        .accessibilityLabel(isCurrentlyDark ? "当前深色模式，点击切换浅色模式" : "当前浅色模式，点击切换深色模式")
     }
 }
 

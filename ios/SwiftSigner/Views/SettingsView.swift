@@ -23,7 +23,7 @@ struct SettingsView: View {
     private var appShortVersion: String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "1.0.4" : raw
+        return raw.isEmpty ? "1.0.5" : raw
     }
 
     /// 应用内部构建号（读取 Info.plist 的 CFBundleVersion）
@@ -32,7 +32,7 @@ struct SettingsView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    /// 完整版本展示文本（如 v1.0.4 (Build 4)）
+    /// 完整版本展示文本（如 v1.0.5 (Build 5)）
     private var appVersionDetailText: String {
         appBuildVersion.isEmpty ? "v\(appShortVersion)" : "v\(appShortVersion) (Build \(appBuildVersion))"
     }
@@ -200,11 +200,11 @@ struct SettingsView: View {
 
     private var otaServerGlassCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("自有 HTTPS OTA 中转服务", systemImage: "network.badge.shield.half.filled")
+            Label("OTA 安装清单服务（免上传本地直装）", systemImage: "network.badge.shield.half.filled")
                 .font(.subheadline.bold())
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("HTTPS 分发站域名")
+                Text("HTTPS 清单服务域名")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 TextField("例如：https://sign.example.com", text: $store.relayServerURL)
@@ -216,20 +216,12 @@ struct SettingsView: View {
                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("中转鉴权密钥（X-App-Secret，可选）")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                SecureField("与服务端 APP_SECRET 保持一致", text: $store.relayAppSecret)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline)
-                    .padding(10)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-            }
+            Text("仅用于向苹果系统返回不到 1KB 的 manifest.plist 清单，已签名 IPA 全程通过手机本机 127.0.0.1 回环直接安装，零包体上传、无需配置任何密钥。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             if !isHTTPSValid {
-                Label("OTA 协议要求必须使用受信任的 https:// 域名。", systemImage: "exclamationmark.triangle.fill")
+                Label("苹果 itms-services:// 协议要求清单地址必须使用受信任的 https:// 域名。", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2)
                     .foregroundStyle(.orange)
             }

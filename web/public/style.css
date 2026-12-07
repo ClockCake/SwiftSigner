@@ -523,6 +523,9 @@ p code {
 
 /* 主交互卡片 */
 .card {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   background: var(--bg-surface);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -568,19 +571,29 @@ p code {
 /* 文件选择卡片 */
 .upload-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+
+.upload-slot {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .upload-card {
   display: flex;
   align-items: center;
   gap: 14px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: 68px;
   padding: 14px 16px;
   border-radius: 16px;
   border: 1.5px dashed var(--border-strong);
   background: var(--bg-elevated);
+  overflow: hidden;
   cursor: pointer;
   transition: border-color 180ms ease, background-color 180ms ease;
 }
@@ -638,6 +651,8 @@ p code {
 }
 
 .upload-card__filename {
+  display: block;
+  max-width: 100%;
   font-size: 0.8rem;
   color: var(--text-muted);
   white-space: nowrap;
@@ -666,6 +681,8 @@ p code {
 .cert-preview {
   margin-top: 12px;
   padding: 14px 16px;
+  max-width: 100%;
+  overflow: hidden;
   border-radius: 14px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-input);
@@ -680,10 +697,13 @@ p code {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   margin-bottom: 10px;
 }
 
 .cert-preview__title {
+  flex: 1;
+  min-width: 0;
   font-size: 0.9rem;
   font-weight: 600;
   overflow: hidden;
@@ -1064,7 +1084,7 @@ p code {
 
 .result-stats {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -1099,7 +1119,7 @@ p code {
 .security-notes {
   margin-top: 22px;
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -1428,7 +1448,7 @@ p code {
   }
 
   .result-stats {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

@@ -134,11 +134,6 @@ struct SignIPAView: View {
                 isIPADropTargeted = targeted
             }
             .navigationTitle("IPA 签名")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ThemeQuickSwitchMenu(mode: $store.appearanceMode)
-                }
-            }
             .onChange(of: nav.triggerPickIPADialog) { _, shouldOpen in
                 if shouldOpen {
                     nav.triggerPickIPADialog = false
@@ -189,46 +184,6 @@ struct SignIPAView: View {
                         .font(.caption2.bold())
                         .foregroundStyle(.cyan)
                 }
-
-                // 远程 URL 下载入口
-                Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        remoteDownloadError = nil
-                        showRemoteURLPanel.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: showRemoteURLPanel ? "chevron.up" : "link.badge.plus")
-                        Text("URL 下载")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .liquidGlassCapsule(interactive: true, tint: showRemoteURLPanel ? .cyan : nil)
-                }
-                .buttonStyle(.plain)
-                .disabled(isDownloadingRemoteIPA)
-
-                // 本地文件选择入口
-                Button {
-                    presentFilePicker(for: .ipa)
-                } label: {
-                    HStack(spacing: 4) {
-                        if isImportingIPA {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: "folder.badge.plus")
-                        }
-                        Text(isImportingIPA ? "读取中..." : "本地导入")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .liquidGlassCapsule(interactive: true, tint: .blue)
-                }
-                .buttonStyle(.plain)
-                .disabled(isBusyWithIPA)
             }
 
             // 远程 URL 下载展开面板
@@ -236,9 +191,7 @@ struct SignIPAView: View {
                 remoteDownloadInlinePanel
             }
 
-            if store.importedRecords.isEmpty {
-                emptyIPASourcePrompt
-            } else {
+            if !store.importedRecords.isEmpty {
                 let rowHeight: CGFloat = 72
                 let listHeight = min(CGFloat(store.importedRecords.count) * rowHeight, 4 * rowHeight + 24)
 
@@ -300,6 +253,8 @@ struct SignIPAView: View {
                 .scrollDisabled(store.importedRecords.count <= 4)
                 .frame(height: listHeight)
             }
+
+            emptyIPASourcePrompt
 
             if let selected = selectedImportedIPA {
                 VStack(alignment: .leading, spacing: 4) {
@@ -910,7 +865,7 @@ struct SignIPAView: View {
                                         } else {
                                             Image(systemName: "arrow.down.app.fill")
                                         }
-                                        Text(isInstallingLatest ? "上传中..." : "立即一键安装")
+                                        Text(isInstallingLatest ? "准备安装..." : "立即本地安装")
                                     }
                                     .font(.caption.bold())
                                     .padding(.horizontal, 12)
@@ -1112,17 +1067,15 @@ struct SignIPAView: View {
                 isInstallingLatest = false
             }
             do {
-                let session = try await store.prepareOTAInstallSession(for: record)
-                let opened = await UIApplication.shared.open(session.installURL)
-                if opened {
-                    store.trackOTAInstallSession(session, for: record)
-                } else {
+                let installURL = try await store.prepareLocalInstallURL(for: record)
+                let opened = await UIApplication.shared.open(installURL)
+                if !opened {
                     isStatusError = true
                     statusMessage = "系统未能响应 itms-services:// 协议，请确认在 iPhone 或 iPad 真机环境下运行。"
                 }
             } catch {
                 isStatusError = true
-                statusMessage = "在线安装准备失败：\(error.localizedDescription)"
+                statusMessage = "本地安装准备失败：\(error.localizedDescription)"
             }
         }
     }

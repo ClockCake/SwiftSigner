@@ -113,23 +113,7 @@ struct CertificateListView: View {
             .navigationTitle("证书与有效期")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    AdaptiveGlassCluster(spacing: 8) {
-                        HStack(spacing: 8) {
-                            ThemeQuickSwitchMenu(mode: $store.appearanceMode)
-
-                            Button {
-                                pendingDroppedURLs = []
-                                activeSheetContext = .addNew
-                            } label: {
-                                Label("导入证书", systemImage: "plus")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .liquidGlassCapsule(interactive: true, tint: .blue)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    ThemeQuickSwitchMenu(mode: $store.appearanceMode)
                 }
             }
             .onChange(of: nav.triggerImportCertSheet) { _, shouldOpen in

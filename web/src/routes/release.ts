@@ -29,19 +29,6 @@ const MIN_PUBLIC_CHECK_COOLDOWN_MS = 15_000;
 let lastPublicManualCheckAt = 0;
 
 /**
- * 校验请求是否携带合法的管理密钥 X-App-Secret
- */
-function hasValidAppSecret(req: Request): boolean {
-  if (!config.appSecret) {
-    return false;
-  }
-  const provided = (req.header('x-app-secret') || '').trim();
-  const expectedBuf = Buffer.from(config.appSecret, 'utf8');
-  const providedBuf = Buffer.from(provided, 'utf8');
-  return expectedBuf.length === providedBuf.length && crypto.timingSafeEqual(expectedBuf, providedBuf);
-}
-
-/**
  * 校验 GitHub Release Webhook 的 HMAC-SHA256 签名（若已配置 GITHUB_WEBHOOK_SECRET）
  */
 function verifyGitHubWebhookSignature(req: Request): boolean {
@@ -158,12 +145,11 @@ releaseRouter.post('/release/sync', releaseSyncLimiter, async (req, res) => {
     return;
   }
 
-  const isPrivileged = hasValidAppSecret(req);
   const now = Date.now();
   const currentStatus = getMotherReleaseStatus();
 
-  // 无特权密钥的公开刷新采用 15 秒最小冷却保护，避免消耗 GitHub API 配额
-  if (!isPrivileged && currentStatus.ready && now - lastPublicManualCheckAt < MIN_PUBLIC_CHECK_COOLDOWN_MS) {
+  // 公开手动刷新采用 15 秒最小冷却保护，避免消耗 GitHub API 配额
+  if (currentStatus.ready && now - lastPublicManualCheckAt < MIN_PUBLIC_CHECK_COOLDOWN_MS) {
     res.json({
       success: true,
       updated: false,
@@ -174,7 +160,7 @@ releaseRouter.post('/release/sync', releaseSyncLimiter, async (req, res) => {
   }
 
   lastPublicManualCheckAt = now;
-  const result = await syncLatestReleaseFromGitHub({ forceCheck: isPrivileged || !currentStatus.ready });
+  const result = await syncLatestReleaseFromGitHub({ forceCheck: !currentStatus.ready });
   res.json({
     success: true,
     updated: result.updated,

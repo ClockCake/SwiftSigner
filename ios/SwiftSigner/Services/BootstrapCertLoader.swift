@@ -9,7 +9,6 @@ struct EmbeddedBootstrapPackage {
     let password: String
     let customName: String?
     let relayServerURL: String?
-    let relayAppSecret: String?
 }
 
 /// bootstrap.json 磁盘序列化结构（AES-256-GCM 封装敏感字段）
@@ -26,7 +25,6 @@ private struct BootstrapManifestFile: Decodable {
 /// 解密后的敏感凭据载荷
 private struct BootstrapSecretPayload: Decodable {
     let password: String
-    let relayAppSecret: String?
 }
 
 /// 读取并解密网页端重签母包时预置在 App Bundle 内的签名证书（实现打开 App 免二次导入）
@@ -83,8 +81,7 @@ enum BootstrapCertLoader {
             provisionData: provData,
             password: secret.password,
             customName: manifest.customName,
-            relayServerURL: manifest.relayServerUrl,
-            relayAppSecret: secret.relayAppSecret
+            relayServerURL: manifest.relayServerUrl
         )
     }
 }

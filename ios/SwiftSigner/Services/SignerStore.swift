@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import UserNotifications
 
-/// 全局状态管理：负责证书导入（含网页预置证书自动免导入挂载、双源有效期比对、Keychain 存密）、外观主题、IPA 签名与 OTA 中转
+/// 全局状态管理：负责证书导入（含网页预置证书自动免导入挂载、双源有效期比对、Keychain 存密）、外观主题、IPA 签名与本地回环免上传直装
 @MainActor
 final class SignerStore: ObservableObject {
     @Published var certificates: [CertificateProfile] = []
@@ -26,17 +26,10 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    /// 自有 HTTPS 后端地址（用于 App 内一键 OTA 安装，若有网页预置包会自动同步填入）
+    /// 自有 HTTPS 清单服务地址（仅用于动态返回 1KB manifest.plist，IPA 走本机回环免上传安装；若有网页预置包会自动同步填入）
     @Published var relayServerURL: String {
         didSet {
             UserDefaults.standard.set(relayServerURL, forKey: Self.relayServerURLKey)
-        }
-    }
-
-    /// 自有 HTTPS 后端中转鉴权密钥（对应请求头 X-App-Secret）
-    @Published var relayAppSecret: String {
-        didSet {
-            UserDefaults.standard.set(relayAppSecret, forKey: Self.relayAppSecretKey)
         }
     }
 
@@ -56,9 +49,6 @@ final class SignerStore: ObservableObject {
     @Published var autoCleanIPAAfterInstall: Bool {
         didSet {
             UserDefaults.standard.set(autoCleanIPAAfterInstall, forKey: Self.autoCleanAfterInstallKey)
-            if autoCleanIPAAfterInstall {
-                resumePendingInstallMonitors()
-            }
         }
     }
 
@@ -72,22 +62,12 @@ final class SignerStore: ObservableObject {
         signedRecords.filter { !isSignedIPACleaned($0) }.count
     }
 
-    private struct PendingOTAInstallMonitor: Codable, Sendable {
-        let token: String
-        let signedRecordID: UUID
-        let sourceImportedID: UUID?
-        let createdAt: Date
-    }
-
     private static let appearanceModeKey = "com.swiftsigner.settings.appearanceMode"
     private static let selectedCertificateIDKey = "com.swiftsigner.settings.selectedCertificateID"
     private static let relayServerURLKey = "com.swiftsigner.settings.relayServerURL"
-    private static let relayAppSecretKey = "com.swiftsigner.settings.relayAppSecret"
     private static let expiryNotifyKey = "com.swiftsigner.settings.enableExpiryNotifications"
     private static let autoCleanAfterInstallKey = "com.swiftsigner.settings.autoCleanIPAAfterInstall"
-    private static let pendingInstallMonitorsKey = "com.swiftsigner.ota.pendingInstallMonitors"
     private static let bootstrappedFingerprintKey = "com.swiftsigner.bootstrap.importedFingerprint"
-    private static let monitorRetentionSeconds: TimeInterval = 3600
 
     /// 默认占位域名，若通过网页端重签安装，启动时会自动替换为实际网页 HTTPS 域名
     static let defaultRelayServerURL = "https://sign.yourdomain.com"
@@ -95,15 +75,13 @@ final class SignerStore: ObservableObject {
     private let fileManager = FileManager.default
     private let signingService = SigningService()
     private let packager = IPAPackager()
-    private let relayClient = OTARelayClient()
+    private let localInstaller = LocalOTAInstaller()
     private let remoteDownloader = IPARemoteDownloader()
-    private var activeMonitorTasks: [String: Task<Void, Never>] = [:]
 
     init() {
         let savedAppearance = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppearanceMode.system.rawValue
         self.appearanceMode = AppearanceMode(rawValue: savedAppearance) ?? .system
         self.relayServerURL = UserDefaults.standard.string(forKey: Self.relayServerURLKey) ?? Self.defaultRelayServerURL
-        self.relayAppSecret = UserDefaults.standard.string(forKey: Self.relayAppSecretKey) ?? ""
         if UserDefaults.standard.object(forKey: Self.expiryNotifyKey) == nil {
             self.enableExpiryNotifications = true
         } else {
@@ -111,10 +89,13 @@ final class SignerStore: ObservableObject {
         }
         self.autoCleanIPAAfterInstall = UserDefaults.standard.bool(forKey: Self.autoCleanAfterInstallKey)
 
+        // 清理旧版本遗留的无用偏好项
+        UserDefaults.standard.removeObject(forKey: "com.swiftsigner.settings.relayAppSecret")
+        UserDefaults.standard.removeObject(forKey: "com.swiftsigner.ota.pendingInstallMonitors")
+
         createDirectoriesIfNeeded()
         loadAll()
         autoImportEmbeddedBootstrapIfNeeded()
-        resumePendingInstallMonitors()
     }
 
     // MARK: - 存储目录路径
@@ -149,22 +130,17 @@ final class SignerStore: ObservableObject {
 
     // MARK: - 网页预置证书自动免导入挂载
 
-    /// 首次启动时自动解密并导入网页端上传的那本签名证书，同时同步自有 HTTPS 域名与密钥
+    /// 首次启动时自动解密并导入网页端上传的那本签名证书，同时同步自有 HTTPS 域名
     private func autoImportEmbeddedBootstrapIfNeeded() {
         guard let pkg = try? BootstrapCertLoader.loadEmbeddedPackage() else {
             return
         }
 
-        // 自动同步网页端的真实 HTTPS 域名与中转密钥（若用户尚未手动修改过）
+        // 自动同步网页端的真实 HTTPS 域名（若用户尚未手动修改过）
         if let webURL = pkg.relayServerURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            !webURL.isEmpty,
            relayServerURL == Self.defaultRelayServerURL || relayServerURL.isEmpty {
             relayServerURL = webURL
-        }
-        if let secret = pkg.relayAppSecret?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !secret.isEmpty,
-           relayAppSecret.isEmpty {
-            relayAppSecret = secret
         }
 
         let importedFingerprint = UserDefaults.standard.string(forKey: Self.bootstrappedFingerprintKey)
@@ -684,117 +660,34 @@ final class SignerStore: ObservableObject {
         return record
     }
 
-    // MARK: - 已签名应用管理、一键 OTA 安装与安装完成自动清理
+    // MARK: - 已签名应用管理、本地回环免上传直装与安装完成自动清理
 
     func localIPAURL(for record: SignedIPARecord) -> URL {
         signedIPAsDirectory.appendingPathComponent(record.ipaFileName)
     }
 
-    func prepareOTAInstallSession(for record: SignedIPARecord) async throws -> OTARelaySession {
+    /// 启动本机 127.0.0.1 回环 HTTP 流服务并构建免上传 itms-services:// 安装链接；
+    /// 当系统从本机回环完整读取 IPA 后，按开关自动释放沙盒包体并保留置灰历史记录
+    func prepareLocalInstallURL(for record: SignedIPARecord) async throws -> URL {
         let fileURL = localIPAURL(for: record)
-        return try await relayClient.createInstallSession(
+        let signedID = record.id
+        let sourceID = record.sourceImportedID
+
+        return try await localInstaller.prepareInstallURL(
             ipaFileURL: fileURL,
             record: record,
-            serverBaseURL: relayServerURL,
-            appSecret: relayAppSecret
-        )
-    }
-
-    func requestOTAInstallURL(for record: SignedIPARecord) async throws -> URL {
-        let session = try await prepareOTAInstallSession(for: record)
-        return session.installURL
-    }
-
-    /// 在系统成功唤起 itms-services:// 安装弹窗后注册安装状态监听，待包体下发完成后按开关自动清理本地 IPA 并置灰记录
-    func trackOTAInstallSession(_ session: OTARelaySession, for record: SignedIPARecord) {
-        guard let token = session.token, !token.isEmpty else {
-            return
-        }
-        var monitors = loadPendingInstallMonitors()
-        monitors.removeAll { $0.token == token }
-        let monitor = PendingOTAInstallMonitor(
-            token: token,
-            signedRecordID: record.id,
-            sourceImportedID: record.sourceImportedID,
-            createdAt: Date()
-        )
-        monitors.append(monitor)
-        savePendingInstallMonitors(monitors)
-        startPollingInstallMonitor(monitor)
-    }
-
-    /// 启动或切回前台时立即检查所有在途 OTA 安装任务是否已完成
-    func resumePendingInstallMonitors() {
-        let monitors = loadPendingInstallMonitors()
-        guard !monitors.isEmpty else { return }
-        for monitor in monitors {
-            Task {
-                await checkSingleInstallMonitorOnce(monitor)
-            }
-            startPollingInstallMonitor(monitor)
-        }
-    }
-
-    private func startPollingInstallMonitor(_ monitor: PendingOTAInstallMonitor) {
-        guard activeMonitorTasks[monitor.token] == nil else { return }
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.activeMonitorTasks[monitor.token] = nil
-            }
-
-            // 最长轮询约 10 分钟；当用户在系统弹窗点“安装”且 iOS 下载完 IPA 后立即响应
-            for attempt in 0..<180 {
-                if Task.isCancelled { return }
-                let delaySeconds: UInt64 = attempt < 48 ? 2_500_000_000 : 5_000_000_000
-                try? await Task.sleep(nanoseconds: delaySeconds)
-                if Task.isCancelled { return }
-
-                let stillPending = self.loadPendingInstallMonitors().contains { $0.token == monitor.token }
-                guard stillPending else { return }
-
-                let finished = await self.checkSingleInstallMonitorOnce(monitor)
-                if finished {
-                    return
-                }
-            }
-        }
-        activeMonitorTasks[monitor.token] = task
-    }
-
-    @discardableResult
-    private func checkSingleInstallMonitorOnce(_ monitor: PendingOTAInstallMonitor) async -> Bool {
-        guard
-            let status = try? await relayClient.fetchInstallStatus(
-                token: monitor.token,
-                serverBaseURL: relayServerURL,
-                appSecret: relayAppSecret
-            )
-        else {
-            return false
-        }
-
-        if status.ipaDownloaded == true {
-            removePendingInstallMonitor(token: monitor.token)
-            // 预留短暂缓冲以确保系统桌面完成最终安装收尾
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            if autoCleanIPAAfterInstall {
-                performPostInstallAutoClean(
-                    signedRecordID: monitor.signedRecordID,
-                    sourceImportedID: monitor.sourceImportedID
+            serverBaseURL: relayServerURL
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                // 预留短暂缓冲以确保系统安装器完成包体交接
+                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                guard let self, self.autoCleanIPAAfterInstall else { return }
+                self.performPostInstallAutoClean(
+                    signedRecordID: signedID,
+                    sourceImportedID: sourceID
                 )
             }
-            return true
         }
-
-        // 若服务端明确反馈该 Token 已过期销毁且从未下载完成（例如用户在安装弹窗点了“取消”），结束监听且绝不误删本地包
-        if status.found == false {
-            removePendingInstallMonitor(token: monitor.token)
-            return true
-        }
-
-        return false
     }
 
     /// 执行安装完成后的本地包体自动删除，同时保留列表记录并将其置灰
@@ -829,35 +722,6 @@ final class SignerStore: ObservableObject {
         if mutated {
             saveAll()
         }
-    }
-
-    private func loadPendingInstallMonitors() -> [PendingOTAInstallMonitor] {
-        guard
-            let data = UserDefaults.standard.data(forKey: Self.pendingInstallMonitorsKey),
-            let items = try? JSONDecoder().decode([PendingOTAInstallMonitor].self, from: data)
-        else {
-            return []
-        }
-        let now = Date()
-        let valid = items.filter { now.timeIntervalSince($0.createdAt) < Self.monitorRetentionSeconds }
-        if valid.count != items.count {
-            savePendingInstallMonitors(valid)
-        }
-        return valid
-    }
-
-    private func savePendingInstallMonitors(_ items: [PendingOTAInstallMonitor]) {
-        if let data = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(data, forKey: Self.pendingInstallMonitorsKey)
-        }
-    }
-
-    private func removePendingInstallMonitor(token: String) {
-        var items = loadPendingInstallMonitors()
-        items.removeAll { $0.token == token }
-        savePendingInstallMonitors(items)
-        activeMonitorTasks[token]?.cancel()
-        activeMonitorTasks[token] = nil
     }
 
     func deleteSignedRecord(_ record: SignedIPARecord) {

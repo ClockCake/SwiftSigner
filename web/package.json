@@ -1,12 +1,13 @@
 {
   "name": "swiftsigner-web",
-  "version": "1.0.4",
-  "description": "SwiftSigner 在线证书重签母包分发与 iOS OTA 中转服务",
+  "version": "1.0.5",
+  "description": "SwiftSigner 在线证书重签母包分发与免上传本地 OTA 清单服务",
   "private": true,
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

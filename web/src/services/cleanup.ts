@@ -15,26 +15,10 @@ export interface DownloadArtifact {
   title: string;
   createdAt: number;
   expiresAt: number;
-  manifestFetchedAt?: number;
-  ipaDownloadStartedAt?: number;
-  ipaDownloadedAt?: number;
-}
-
-export interface ArtifactInstallStatus {
-  found: boolean;
-  manifestFetched: boolean;
-  ipaDownloading: boolean;
-  ipaDownloaded: boolean;
-  downloadedAt: number | null;
 }
 
 const TOKEN_REGEX = /^[a-f0-9]{64}$/;
-const COMPLETED_RETENTION_MS = 60 * 60 * 1000;
 const artifactStore = new Map<string, DownloadArtifact>();
-/**
- * 保留已完成 OTA 包体下发的 Token 时间戳（60 分钟），确保客户端从后台切回时仍能读取完成状态
- */
-const completedDownloadHistory = new Map<string, number>();
 
 /**
  * 确保运行时临时存储目录存在
@@ -99,97 +83,10 @@ export function getActiveArtifact(token: string): DownloadArtifact | null {
 }
 
 /**
- * 记录 manifest.plist 已被 iOS 系统拉取（代表用户已在弹窗点击“安装”）
- */
-export function markManifestFetched(token: string): void {
-  const record = getActiveArtifact(token);
-  if (record && !record.manifestFetchedAt) {
-    record.manifestFetchedAt = Date.now();
-  }
-}
-
-/**
- * 记录 IPA 安装包已开始被 iOS 系统下载
- */
-export function markIpaDownloadStarted(token: string): void {
-  const record = getActiveArtifact(token);
-  if (record && !record.ipaDownloadStartedAt) {
-    record.ipaDownloadStartedAt = Date.now();
-  }
-}
-
-/**
- * 记录 IPA 安装包已完整下发至 iOS 设备
- */
-export function markIpaDownloaded(token: string): void {
-  const now = Date.now();
-  const record = artifactStore.get(token);
-  if (record) {
-    record.ipaDownloadedAt = now;
-  }
-  if (isValidDownloadToken(token)) {
-    completedDownloadHistory.set(token, now);
-  }
-}
-
-/**
- * 查询指定 Token 的 OTA 下载与安装进展状态
- */
-export function getArtifactInstallStatus(token: string): ArtifactInstallStatus {
-  if (!isValidDownloadToken(token)) {
-    return {
-      found: false,
-      manifestFetched: false,
-      ipaDownloading: false,
-      ipaDownloaded: false,
-      downloadedAt: null,
-    };
-  }
-
-  const completedTime = completedDownloadHistory.get(token);
-  const active = getActiveArtifact(token);
-
-  if (completedTime) {
-    return {
-      found: true,
-      manifestFetched: true,
-      ipaDownloading: false,
-      ipaDownloaded: true,
-      downloadedAt: completedTime,
-    };
-  }
-
-  if (!active) {
-    return {
-      found: false,
-      manifestFetched: false,
-      ipaDownloading: false,
-      ipaDownloaded: false,
-      downloadedAt: null,
-    };
-  }
-
-  return {
-    found: true,
-    manifestFetched: Boolean(active.manifestFetchedAt),
-    ipaDownloading: Boolean(active.ipaDownloadStartedAt && !active.ipaDownloadedAt),
-    ipaDownloaded: Boolean(active.ipaDownloadedAt),
-    downloadedAt: active.ipaDownloadedAt ?? null,
-  };
-}
-
-/**
  * 执行一次过期产物与孤立临时目录清理
  */
 export async function purgeExpiredFiles(): Promise<void> {
   const now = Date.now();
-
-  // 0. 清理超过保留期的已完成 Token 记录
-  for (const [token, finishedAt] of completedDownloadHistory.entries()) {
-    if (now - finishedAt >= COMPLETED_RETENTION_MS) {
-      completedDownloadHistory.delete(token);
-    }
-  }
 
   // 1. 清理内存索引中已到期的下载产物
   for (const [token, record] of artifactStore.entries()) {

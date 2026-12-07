@@ -21,13 +21,12 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers on;
 
-    # 允许上传大体积重签 IPA 用于 App 内一键 OTA 中转安装
-    client_max_body_size 512m;
+    # 网页端仅需上传 .p12 证书与 .mobileprovision 描述文件（App 内签名走本机 127.0.0.1 回环免上传直装）
+    client_max_body_size 20m;
 
-    # 大体积 IPA 签名与上传需要较长超时阈值
     proxy_connect_timeout 60s;
-    proxy_send_timeout    300s;
-    proxy_read_timeout    300s;
+    proxy_send_timeout    180s;
+    proxy_read_timeout    180s;
 
     # 安全响应头
     add_header X-Content-Type-Options "nosniff" always;
@@ -43,8 +42,5 @@ server {
         proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header   X-Forwarded-Proto $scheme;
         proxy_set_header   X-Forwarded-Host  $host;
-
-        # 关闭请求缓冲以降低大 IPA 上传延迟，保留响应 Range 支持供 iOS itunesstored 下载
-        proxy_request_buffering off;
     }
 }

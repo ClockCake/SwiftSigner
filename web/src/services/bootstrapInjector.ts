@@ -12,7 +12,6 @@ export interface BootstrapInjectOptions {
   password: string;
   customName?: string;
   relayServerUrl: string;
-  relayAppSecret?: string;
 }
 
 /**
@@ -46,14 +45,13 @@ export async function prepareMotherStageWithEmbeddedCert(opts: BootstrapInjectOp
   await fs.copyFile(opts.p12Path, path.join(embedDir, 'bootstrap.p12'));
   await fs.copyFile(opts.provisionPath, path.join(embedDir, 'bootstrap.mobileprovision'));
 
-  // 使用一次性 AES-256-GCM 密钥封装证书密码与自有后端中转密钥，供 iOS 端 CryptoKit 解密转存 Keychain
+  // 使用一次性 AES-256-GCM 密钥封装证书密码，供 iOS 端 CryptoKit 解密转存 Keychain
   const key = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
 
   const secretPlain = JSON.stringify({
     password: opts.password,
-    relayAppSecret: opts.relayAppSecret || undefined,
   });
 
   const encrypted = Buffer.concat([cipher.update(secretPlain, 'utf8'), cipher.final()]);

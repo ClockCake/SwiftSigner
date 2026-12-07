@@ -3,7 +3,6 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import multer from 'multer';
 import { config } from './config';
 import { downloadRouter } from './routes/download';
-import { relayRouter } from './routes/relay';
 import { releaseRouter } from './routes/release';
 import { signRouter } from './routes/sign';
 import { ensureTempDirectories, purgeExpiredFiles, startCleanupScheduler } from './services/cleanup';
@@ -47,7 +46,6 @@ export function createApp(): express.Express {
   // 业务 API 与 OTA 下载路由
   app.use('/api', releaseRouter);
   app.use('/api', signRouter);
-  app.use('/api', relayRouter);
   app.use('/dl', downloadRouter);
 
   // 统一处理上传超限与异常响应
@@ -56,7 +54,7 @@ export function createApp(): express.Express {
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(413).json({
           success: false,
-          error: '上传文件体积超出限制（证书文件限 5MB，中转 IPA 限配置上限）。',
+          error: '上传证书或描述文件体积超出 5MB 限制。',
         });
         return;
       }

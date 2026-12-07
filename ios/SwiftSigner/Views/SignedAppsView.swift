@@ -48,7 +48,7 @@ struct SignedAppsView: View {
                                 .foregroundStyle(.blue.gradient)
                             Text("暂无已签名应用")
                                 .font(.title3.bold())
-                            Text("在“签名”页完成 IPA 重签名后将展示在此处，支持通过自有 HTTPS 服务一键安装到 iPhone / iPad 桌面，或在 iPad 分屏下直接拖出 IPA 文件。")
+                            Text("在“签名”页完成 IPA 重签名后将展示在此处，支持零上传本机极速安装到 iPhone / iPad 桌面，或在 iPad 分屏下直接拖出 IPA 文件。")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -80,7 +80,7 @@ struct SignedAppsView: View {
                                     }
                                 }
 
-                                Text("点击“一键安装”会将重签后的 IPA 流式上传至自有 HTTPS 分发站并拉起系统安装弹窗；开启“安装后自动清理 IPA”时，安装完成后将自动释放本地包体并保留置灰记录。")
+                                Text("点击“本地安装”将在本机启动回环服务并直接拉起系统安装弹窗（无需上传 IPA 包体）；开启“安装后自动清理 IPA”时，安装完成后将自动释放本地包体并保留置灰记录。")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 6)
@@ -100,11 +100,6 @@ struct SignedAppsView: View {
                 placement: .automatic,
                 prompt: "搜索应用名、Bundle ID 或证书"
             )
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ThemeQuickSwitchMenu(mode: $store.appearanceMode)
-                }
-            }
             .alert(alertTitle, isPresented: Binding(
                 get: { alertMessage != nil },
                 set: { if !$0 { alertMessage = nil } }
@@ -129,16 +124,14 @@ struct SignedAppsView: View {
                 installingRecordID = nil
             }
             do {
-                let session = try await store.prepareOTAInstallSession(for: record)
-                let opened = await UIApplication.shared.open(session.installURL)
-                if opened {
-                    store.trackOTAInstallSession(session, for: record)
-                } else {
+                let installURL = try await store.prepareLocalInstallURL(for: record)
+                let opened = await UIApplication.shared.open(installURL)
+                if !opened {
                     alertTitle = "无法唤起系统安装"
                     alertMessage = "系统未能响应 itms-services:// 协议，请确认在 iPhone 或 iPad 真机环境下运行。"
                 }
             } catch {
-                alertTitle = "在线安装准备失败"
+                alertTitle = "本地安装准备失败"
                 alertMessage = error.localizedDescription
             }
         }
@@ -252,7 +245,7 @@ private struct SignedAppGlassCard: View {
                                 } else {
                                     Image(systemName: "arrow.down.app.fill")
                                 }
-                                Text(isInstalling ? "上传中..." : "一键安装")
+                                Text(isInstalling ? "准备安装..." : "本地安装")
                                     .font(.caption.bold())
                             }
                             .frame(maxWidth: .infinity)

@@ -14,7 +14,7 @@
   - iOS 端将 `.p12` 密码加密存储于系统 **Keychain**，本地 JSON 索引零明文密码。
   - Web 端对上传的 `.p12` 与 `.mobileprovision` 在重签结束瞬间立即从磁盘物理抹除；临时签名产物 15 分钟自动销毁。
 - **全功能端侧 IPA 重签名**：内置裁剪适配 iOS 沙盒的 `zhlynn/zsign`（C++17）与多架构静态 `OpenSSL 3.6.5`（含 `legacy` 算法支持），配合 `ZIPFoundation` 流式解包打包，支持修改应用名称、Bundle ID、版本号、清理 `Watch` / `PlugIns` 扩展组件及注入 `.dylib` 动态库。
-- **私有 OTA 中转安装**：App 内重签完成的 IPA 可通过自有 HTTPS 后端 `/api/relay` 流式上传，动态生成标准 `manifest.plist` 并直接唤起系统安装弹窗。
+- **免上传本机回环极速安装**：App 内重签完成的 IPA 无需上传服务器，直接由内置 `Network.framework` 回环服务在手机本地 `127.0.0.1` 流式分发，服务端仅动态返回不到 `1 KB` 的标准 `manifest.plist` 清单即可秒级拉起系统桌面安装，零服务器带宽与磁盘消耗，也无需配置任何中转密钥。
 
 ---
 
@@ -33,8 +33,9 @@ flowchart TD
 
     IOSApp -->|6. Keychain 存密 + 双源有效期解析| CertMgr["证书管理与到期预警模块"]
     IOSApp -->|7. 流式解包 + 端侧 zsign 重签| LocalZSign["内置 zsign + OpenSSL 3.6 静态库"]
-    LocalZSign -->|8. POST /api/relay 流式上传| WebAPI
-    WebAPI -->|9. 下发 manifest.plist| Device["目标应用直接安装至手机桌面"]
+    LocalZSign -->|8. 本机 127.0.0.1 启动回环流服务| LocalServer["内置 LocalOTAInstaller (零上传)"]
+    LocalServer -->|9. GET /dl/local/:payload/manifest.plist| WebAPI
+    LocalServer -->|10. 系统从本机 127.0.0.1 直读 IPA| Device["目标应用秒级安装至手机桌面"]
 ```
 
 ---
@@ -54,7 +55,7 @@ SwiftSigner/
 │       ├── App/SwiftSignerApp.swift   # 应用入口
 │       ├── Bridge/                    # ObjC++ 桥接层 (ZSignBridge.h / .mm)
 │       ├── Models/                    # 证书双源有效期与已签名记录模型
-│       ├── Services/                  # Keychain、描述文件解析、流式打包、签名流水线、OTA 中转
+│       ├── Services/                  # Keychain、描述文件解析、流式打包、签名流水线、本地回环直装
 │       ├── Views/                     # 证书列表、IPA 签名、已签应用、设置页面
 │       └── Resources/Info.plist
 ├── web/
@@ -64,11 +65,11 @@ SwiftSigner/
 │   │   ├── server.ts                  # Express 服务入口与全局异常处理
 │   │   ├── config.ts                  # 运行参数、TTL 与限流配置
 │   │   ├── services/                  # 描述文件解析、zsign 执行器、manifest 生成、定时清理
-│   │   └── routes/                    # /api/sign、/api/relay、/dl/:token/*
+│   │   └── routes/                    # /api/sign、/api/release、/dl/*
 │   ├── public/                        # 移动端 Safari 优先的在线签名界面（支持明暗双主题）
 │   └── assets/                        # 存放未签名母包 mother.ipa
 └── deploy/
-    └── nginx.conf.example             # HTTPS 完整证书链与大体积上传反代配置示例
+    └── nginx.conf.example             # HTTPS 完整证书链反向代理配置示例
 ```
 
 ---
@@ -126,7 +127,6 @@ docker run -d \
   --restart unless-stopped \
   -p 127.0.0.1:3000:3000 \
   -e PUBLIC_BASE_URL="https://sign.yourdomain.com" \
-  -e APP_SECRET="请替换为高强度随机密钥" \
   -e GITHUB_REPO="ClockCake/SwiftSigner" \
   -v swiftsigner-assets:/app/assets \
   swiftsigner-web:latest
@@ -140,7 +140,7 @@ docker run -d \
 ```bash
 cd web
 cp .env.example .env
-# 编辑 .env 配置 PUBLIC_BASE_URL 与 APP_SECRET
+# 编辑 .env 配置 PUBLIC_BASE_URL
 npm install
 npm run build
 npm start
@@ -148,8 +148,7 @@ npm start
 
 #### 3. 配置 Nginx HTTPS 反向代理
 参考 `deploy/nginx.conf.example` 配置反向代理：
-- SSL 证书务必指向 `fullchain.pem`（包含中间证书）；
-- 设置 `client_max_body_size 512m;` 与 `proxy_read_timeout 300s;` 以支持大体积 IPA 中转上传。
+- SSL 证书务必指向 `fullchain.pem`（包含中间证书），以确保苹果 `itms-services://` 正常信任清单地址。
 
 ---
 
@@ -162,9 +161,9 @@ npm start
 | `GET /api/release/latest.ipa` | 最新未签名母包直链下载 | 始终下发服务器自动替换后的唯一最新版 `.ipa`（支持 HTTP `Range`） |
 | `POST /api/release/sync` | 手动检查更新 / GitHub Webhook | 立即检查 GitHub Latest Release 并在发现新版本时原子替换旧母包 |
 | `POST /api/sign` | 网页上传证书现场重签母包 | `multipart/form-data`: `p12`、`provision`、`password`、`customName`（可选）；单 IP 限流 5 次/分钟 |
-| `POST /api/relay` | App 内上传已重签 IPA 获取安装链接 | Header `X-App-Secret`；表单字段 `ipa`、`bundleId`、`version`、`title` |
-| `GET /dl/:token/manifest.plist` | 苹果 OTA 安装清单 | `application/xml`，严格转义元数据，15 分钟后返回 `404` |
-| `GET /dl/:token/app.ipa` | 临时签名 IPA 下载 | `application/octet-stream`，原生支持 HTTP `Range` 断点续传 |
+| `GET /dl/local/:payload/manifest.plist` | App 内免上传本地回环安装清单 | 零落盘无状态生成指向手机本机 `http://127.0.0.1:<port>/<token>/app.ipa` 的 `manifest.plist` |
+| `GET /dl/:token/manifest.plist` | 网页重签母包 OTA 安装清单 | `application/xml`，严格转义元数据，15 分钟后返回 `404` |
+| `GET /dl/:token/app.ipa` | 网页重签母包临时 IPA 下载 | `application/octet-stream`，原生支持 HTTP `Range` 断点续传 |
 
 ---
 
