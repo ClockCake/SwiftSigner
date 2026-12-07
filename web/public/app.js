@@ -14,7 +14,6 @@
   const releaseSourceBadge = document.getElementById('releaseSourceBadge');
   const releaseMetaText = document.getElementById('releaseMetaText');
   const syncReleaseBtn = document.getElementById('syncReleaseBtn');
-  const directDownloadLink = document.getElementById('directDownloadLink');
 
   const signForm = document.getElementById('signForm');
   const p12Slot = document.getElementById('p12Slot');
@@ -127,10 +126,6 @@
       }
       metaParts.push(release.autoSyncEnabled ? '自动替换旧版' : '固定版本');
       releaseMetaText.textContent = metaParts.join(' · ');
-
-      directDownloadLink.classList.remove('is-disabled');
-      directDownloadLink.setAttribute('aria-disabled', 'false');
-      directDownloadLink.href = `/api/release/latest.ipa?v=${encodeURIComponent(release.version || '')}`;
     } else if (isSyncing) {
       serverStatusDot.classList.add('status-dot--sync');
       serverStatusText.textContent = '正在从 GitHub Release 自动拉取最新母包...';
@@ -139,9 +134,6 @@
       releaseVersionBadge.className = 'release-bar__version mono';
       if (releaseSourceBadge) releaseSourceBadge.hidden = true;
       releaseMetaText.textContent = `正在从 ${release?.repo || 'GitHub'} 下载并校验最新未签名母包，请稍候...`;
-
-      directDownloadLink.classList.add('is-disabled');
-      directDownloadLink.setAttribute('aria-disabled', 'true');
     } else {
       serverStatusDot.classList.add('status-dot--warn');
       serverStatusText.textContent = '服务端运行中 · 待同步或放置最新未签名母包';
@@ -151,9 +143,6 @@
       if (releaseSourceBadge) releaseSourceBadge.hidden = true;
       releaseMetaText.textContent =
         release?.lastSyncError || '尚未检测到可用母包，点击右侧刷新按钮可重试从 GitHub Release 拉取。';
-
-      directDownloadLink.classList.add('is-disabled');
-      directDownloadLink.setAttribute('aria-disabled', 'true');
     }
 
     // 若服务端正在后台首次拉取母包，自动短轮询直至就绪

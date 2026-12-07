@@ -6,7 +6,7 @@
 
 ## 核心特性
 
-- **GitHub Release 最新母包自动同步与无感替换**：Web 服务端内置 Release 巡检引擎（基于 HTTP `ETag` 条件请求与 `SHA-256` 摘要校验），每当仓库发布新版本（如 `v1.0.2`），服务器自动拉取最新未签名 IPA、原子替换掉旧版本（如 `v1.0.1`）并清理旧包残留，始终仅保留唯一最新版本供用户在线重签或直链下载。
+- **GitHub Release 最新母包自动同步与无感替换**：Web 服务端内置 Release 巡检引擎（基于 HTTP `ETag` 条件请求与 `SHA-256` 摘要校验），每当仓库发布新版本（如 `v1.0.2`），服务器自动拉取最新未签名 IPA、原子替换掉旧版本（如 `v1.0.1`）并清理旧包残留，始终仅保留唯一最新版本供用户在线重签。
 - **网页端现场重签安装母包（默认随包预置证书，免二次导入）**：用户在 iPhone Safari 上传自有 `.p12` 与 `.mobileprovision` 证书，服务端不仅用 `zsign` 现场重签母包，还会默认以 `AES-256-GCM` 将该证书及当前 HTTPS 域名加密预置进 `.app` Bundle 一起签名；安装后首次打开 App 即自动解密存入系统 Keychain 并设为默认激活证书，无需在手机端重复导入。
 - **液态玻璃（Liquid Glass）+ 明暗切换 + iPhone Duo & iPad 全尺寸适配**：最低支持 **iOS / iPadOS 18.0**；支持全局跟随系统 / 浅色 / 深色一键切换；在 iOS / iPadOS 26+ 调用系统原生 `.glassEffect` 与 `GlassEffectContainer` 光学透镜材质（18.x 自动降级多层高光折射玻璃）；采用 `sidebarAdaptable`、三级视口断点（Slide Over / 双栏分屏 / 13" iPad Pro 三列矩阵）、跨应用分屏拖拽导入导出（Drag & Drop）、触控板指针悬停吸附及妙控键盘快捷键（`⌘1~4` / `⌘I` / `⌘O` / `⌘↩`）全面适配 **iPhone、iPhone Duo 与全系 iPad**。
 - **双源证书有效期追踪与预警**：iOS 客户端同时解析 `.p12`（OpenSSL X.509 `NotAfter`）与 `.mobileprovision`（`ExpirationDate`），自动取较早时间作为基准进行分钟级实时倒计时，并在到期前 **7 天 / 3 天 / 1 天** 发送本地通知提醒。
@@ -132,7 +132,7 @@ docker run -d \
   swiftsigner-web:latest
 ```
 
-> 服务启动后会自动从 `GITHUB_REPO` 的 GitHub Releases 拉取最新版本未签名母包保存至 `assets/mother.ipa`，并在后续发布新版本（如 `v1.0.2`）时自动把旧版本（如 `v1.0.1`）替换掉，只保留最新版本供用户重签与直链下载。如需进一步实现“发布瞬间秒级同步”，可在 GitHub 仓库 `Settings -> Webhooks` 中添加回调地址 `https://sign.yourdomain.com/api/release/sync`（事件勾选 `Releases`）。
+> 服务启动后会自动从 `GITHUB_REPO` 的 GitHub Releases 拉取最新版本未签名母包保存至 `assets/mother.ipa`，并在后续发布新版本（如 `v1.0.2`）时自动把旧版本（如 `v1.0.1`）替换掉，只保留最新版本供用户在线重签。如需进一步实现“发布瞬间秒级同步”，可在 GitHub 仓库 `Settings -> Webhooks` 中添加回调地址 `https://sign.yourdomain.com/api/release/sync`（事件勾选 `Releases`）。
 
 #### 2. 本地 Node.js 环境运行
 需确保服务器 `PATH` 中已安装 `zsign` 可执行文件，且 Node.js 版本 `>= 20`：
@@ -158,7 +158,6 @@ npm start
 | :--- | :--- | :--- |
 | `GET /api/health` | 服务与最新母包就绪探针 | 返回 `{ ok, motherIpaReady, ttlSeconds, release }` |
 | `GET /api/release` | 当前母包版本与同步状态 | 返回当前生效母包版本号、发布时间、体积与 GitHub 同步状态 |
-| `GET /api/release/latest.ipa` | 最新未签名母包直链下载 | 始终下发服务器自动替换后的唯一最新版 `.ipa`（支持 HTTP `Range`） |
 | `POST /api/release/sync` | 手动检查更新 / GitHub Webhook | 立即检查 GitHub Latest Release 并在发现新版本时原子替换旧母包 |
 | `POST /api/sign` | 网页上传证书现场重签母包 | `multipart/form-data`: `p12`、`provision`、`password`、`customName`（可选）；单 IP 限流 5 次/分钟 |
 | `GET /dl/local/:payload/manifest.plist` | App 内免上传本地回环安装清单 | 零落盘无状态生成指向手机本机 `http://127.0.0.1:<port>/<token>/app.ipa` 的 `manifest.plist` |

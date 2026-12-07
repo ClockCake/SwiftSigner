@@ -1,10 +1,8 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import { Router, type Request } from 'express';
 import rateLimit from 'express-rate-limit';
 import { config } from '../config';
 import {
-  ensureLatestMotherIpaReady,
   getMotherReleaseStatus,
   syncLatestReleaseFromGitHub,
 } from '../services/releaseSync';
@@ -62,42 +60,6 @@ releaseRouter.get('/release', (_req, res) => {
     success: true,
     release: getMotherReleaseStatus(),
   });
-});
-
-/**
- * GET /api/release/latest.ipa
- * 直接从本服务器下载最新版本的未签名母包（始终只保留并提供唯一最新版，支持 HTTP Range 断点续传）
- */
-releaseRouter.get('/release/latest.ipa', async (_req, res) => {
-  const { ipaPath, version } = await ensureLatestMotherIpaReady();
-  if (!fs.existsSync(ipaPath)) {
-    res.status(503).json({
-      success: false,
-      error: '服务器尚未就绪未签名母包，请确认 GitHub Releases 已发布 .ipa 附件后再试。',
-    });
-    return;
-  }
-
-  const safeVersion = version.replace(/[^A-Za-z0-9._-]/g, '') || 'latest';
-  const downloadFileName = `SwiftSigner-v${safeVersion}-unsigned.ipa`;
-
-  res.sendFile(
-    ipaPath,
-    {
-      acceptRanges: true,
-      cacheControl: false,
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename="${downloadFileName}"`,
-        'Cache-Control': 'no-store, no-cache, must-revalidate',
-      },
-    },
-    (err) => {
-      if (err && !res.headersSent) {
-        res.status(404).end();
-      }
-    }
-  );
 });
 
 /**

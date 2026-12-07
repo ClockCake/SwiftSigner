@@ -433,40 +433,6 @@ p code {
   animation: spin 800ms linear infinite;
 }
 
-.release-dl-btn {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  font-size: 0.8rem;
-  font-weight: 600;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease, opacity 180ms ease;
-}
-
-.release-dl-btn:hover:not(.is-disabled) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.release-dl-btn svg {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-}
-
-.release-dl-btn.is-disabled {
-  opacity: 0.45;
-  pointer-events: none;
-}
-
 /* 横幅通知 */
 .banner {
   display: flex;
@@ -1241,19 +1207,7 @@ p code {
     margin-top: 13px;
     padding: 12px 12px;
     border-radius: 14px;
-    flex-direction: column;
-    align-items: stretch;
     gap: 10px;
-  }
-
-  .release-bar__actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
-
-  .release-dl-btn {
-    flex: 1;
-    justify-content: center;
   }
 
   .banner {
