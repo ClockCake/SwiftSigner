@@ -12,7 +12,7 @@ enum LocalOTAInstallError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidServerURL:
-            return "尚未配置有效的 HTTPS 清单服务器地址，请先前往“设置”页面填写自有域名（如 https://sign.example.com）。"
+            return "本地安装服务不可用，可在已签应用列表中导出 IPA。"
         case .missingLocalIPA:
             return "本地已签名 IPA 文件不存在，可能已被清理，请重新签名。"
         case .listenerStartFailed(let reason):

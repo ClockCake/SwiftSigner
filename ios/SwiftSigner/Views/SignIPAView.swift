@@ -46,7 +46,7 @@ struct SignIPAView: View {
     @State private var enableFileSharing: Bool = false
 
     @State private var isSigning = false
-    @State private var signingStageText: String = ""
+    @State private var signingStage: SigningStage = .preparing
     @State private var signingProgress: Double = 0
     @State private var statusMessage: String?
     @State private var isStatusError = false
@@ -59,12 +59,8 @@ struct SignIPAView: View {
 
     /// 当前选中的有效（未清理）源 IPA 记录
     private var selectedImportedIPA: ImportedIPARecord? {
-        if let selectedID = store.selectedImportedIPAID,
-           let matched = store.importedRecords.first(where: { $0.id == selectedID }),
-           !store.isImportedIPACleaned(matched) {
-            return matched
-        }
-        return store.importedRecords.first(where: { !store.isImportedIPACleaned($0) })
+        let records = store.availableImportedRecords
+        return records.first(where: { $0.id == store.selectedImportedIPAID }) ?? records.first
     }
 
     private var allowedContentTypesForCurrentPicker: [UTType] {
@@ -171,7 +167,9 @@ struct SignIPAView: View {
     // MARK: - 1. 源 IPA 导入与远程 URL 下载面板
 
     private var ipaSourceGlassCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let availableRecords = store.availableImportedRecords
+        let selected = selectedImportedIPA
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Label("1. 导入源 IPA", systemImage: "shippingbox.fill")
                     .font(.subheadline.bold())
@@ -191,30 +189,21 @@ struct SignIPAView: View {
                 remoteDownloadInlinePanel
             }
 
-            if !store.importedRecords.isEmpty {
+            if !availableRecords.isEmpty {
                 let rowHeight: CGFloat = 72
-                let listHeight = min(CGFloat(store.importedRecords.count) * rowHeight, 4 * rowHeight + 24)
+                let listHeight = min(CGFloat(availableRecords.count) * rowHeight, 4 * rowHeight + 24)
 
                 List {
-                    ForEach(store.importedRecords) { item in
-                        let isCleaned = store.isImportedIPACleaned(item)
-                        let isSelected = !isCleaned && selectedImportedIPA?.id == item.id
-
+                    ForEach(availableRecords) { item in
                         ImportedIPARowView(
                             item: item,
-                            isSelected: isSelected,
-                            isCleaned: isCleaned,
+                            isSelected: selected?.id == item.id,
                             onTap: {
-                                if isCleaned {
-                                    isStatusError = false
-                                    statusMessage = "「\(item.appName)」原包已在安装完成后自动删除并置灰保留记录；如需重签请重新导入或下载 IPA。"
-                                } else {
-                                    withAnimation(.snappy(duration: 0.2)) {
-                                        store.selectedImportedIPAID = item.id
-                                    }
-                                    if item.hasPlugIns, activeCert?.isWildcard == false {
-                                        removeExtensions = true
-                                    }
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    store.selectedImportedIPAID = item.id
+                                }
+                                if item.hasPlugIns, activeCert?.isWildcard == false {
+                                    removeExtensions = true
                                 }
                             }
                         )
@@ -227,36 +216,34 @@ struct SignIPAView: View {
                                     store.deleteImportedRecord(item)
                                 }
                             } label: {
-                                Label(isCleaned ? "删除记录" : "删除", systemImage: "trash")
+                                Label("删除", systemImage: "trash")
                             }
                         }
                         .contextMenu {
-                            if !isCleaned {
-                                Button {
-                                    store.selectedImportedIPAID = item.id
-                                } label: {
-                                    Label("选为当前待签名 IPA", systemImage: "checkmark.circle")
-                                }
+                            Button {
+                                store.selectedImportedIPAID = item.id
+                            } label: {
+                                Label("选为当前待签名 IPA", systemImage: "checkmark.circle")
                             }
                             Button(role: .destructive) {
                                 withAnimation(.snappy(duration: 0.25)) {
                                     store.deleteImportedRecord(item)
                                 }
                             } label: {
-                                Label(isCleaned ? "移除此历史记录" : "删除导入的 IPA", systemImage: "trash")
+                                Label("删除导入的 IPA", systemImage: "trash")
                             }
                         }
                     }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .scrollDisabled(store.importedRecords.count <= 4)
+                .scrollDisabled(availableRecords.count <= 4)
                 .frame(height: listHeight)
             }
 
             emptyIPASourcePrompt
 
-            if let selected = selectedImportedIPA {
+            if let selected {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("当前待签原包：\(selected.appName)（\(selected.formattedFileSize)）")
                         .font(.caption.weight(.medium))
@@ -274,7 +261,7 @@ struct SignIPAView: View {
 
             Label(
                 store.autoCleanIPAAfterInstall
-                    ? "已开启“安装后自动清理 IPA”：应用安装完成后将自动删除原包并置灰保留记录。"
+                    ? "已开启“安装后自动清理 IPA”，安装完成后会自动移除源包。"
                     : "支持本地文件、远程直链下载与系统分享导入；左滑可删除条目。",
                 systemImage: store.autoCleanIPAAfterInstall ? "checkmark.seal.fill" : "hand.draw.fill"
             )
@@ -806,42 +793,27 @@ struct SignIPAView: View {
 
     private var actionConsoleGlassCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Button {
-                startSigning()
-            } label: {
-                HStack(spacing: 8) {
-                    Spacer()
-                    if isSigning {
-                        ProgressView()
-                        Text(signingStageText.isEmpty ? "正在执行 zsign 重签..." : signingStageText)
-                            .font(.subheadline.bold())
-                    } else {
+            if isSigning {
+                signingProgressView
+            } else {
+                let canSign = !isBusyWithIPA && selectedImportedIPA != nil && activeCert != nil && activeCert?.status != .expired
+
+                Button {
+                    startSigning()
+                } label: {
+                    HStack(spacing: 8) {
                         Image(systemName: "signature")
-                        Text("立即执行液态极速重签")
+                        Text("极速重签")
                             .font(.subheadline.bold())
                     }
-                    Spacer()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .liquidGlassCapsule(interactive: true, tint: .blue)
                 }
-                .padding(.vertical, 14)
-                .liquidGlassCapsule(interactive: true, tint: .blue)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(
-                isSigning ||
-                isBusyWithIPA ||
-                selectedImportedIPA == nil ||
-                activeCert == nil ||
-                activeCert?.status == .expired
-            )
-            .opacity(
-                (isSigning || isBusyWithIPA || selectedImportedIPA == nil || activeCert == nil || activeCert?.status == .expired)
-                    ? 0.5 : 1.0
-            )
-
-            if isSigning {
-                ProgressView(value: signingProgress, total: 1.0)
-                    .tint(.cyan)
+                .buttonStyle(.plain)
+                .keyboardShortcut(.return, modifiers: [.command])
+                .disabled(!canSign)
+                .opacity(canSign ? 1.0 : 0.5)
             }
 
             if let statusMessage {
@@ -891,6 +863,31 @@ struct SignIPAView: View {
                 .liquidGlassCard(cornerRadius: 16, tint: isStatusError ? .red : .green)
             }
         }
+    }
+
+    private var signingProgressView: some View {
+        let percentage = signingProgress.formatted(.percent.precision(.fractionLength(0)))
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(signingStage.rawValue)
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 8)
+                Text(percentage)
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .fixedSize()
+            }
+            .accessibilityHidden(true)
+
+            ProgressView(value: signingProgress)
+                .progressViewStyle(.linear)
+                .tint(.cyan)
+                .accessibilityLabel(signingStage.rawValue)
+                .accessibilityValue(percentage)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 16)
     }
 
     // MARK: - 导入、远程下载、拖拽与重签逻辑
@@ -1019,11 +1016,11 @@ struct SignIPAView: View {
     }
 
     private func startSigning() {
-        guard let imported = selectedImportedIPA, let cert = activeCert else { return }
+        guard !isSigning, let imported = selectedImportedIPA, let cert = activeCert else { return }
         let sourceURL = store.localImportedIPAURL(for: imported)
         isSigning = true
         signingProgress = 0.02
-        signingStageText = SigningStage.preparing.rawValue
+        signingStage = .preparing
         statusMessage = nil
         latestSignedRecord = nil
         isStatusError = false
@@ -1043,7 +1040,8 @@ struct SignIPAView: View {
                     sourceImportedID: imported.id
                 ) { stage, progress in
                     Task { @MainActor in
-                        signingStageText = stage.rawValue
+                        guard isSigning, progress >= signingProgress else { return }
+                        signingStage = stage
                         signingProgress = progress
                     }
                 }
@@ -1081,40 +1079,18 @@ struct SignIPAView: View {
     }
 }
 
-/// 单条导入的源 IPA 列表项（正常态可点击选中重签；安装后自动删除包体时置灰保留记录）
+/// 可选中用于签名的源 IPA 列表项
 private struct ImportedIPARowView: View {
     let item: ImportedIPARecord
     let isSelected: Bool
-    let isCleaned: Bool
     let onTap: () -> Void
 
-    private var accentColor: Color {
-        isCleaned ? Color.secondary : Color.blue
-    }
-
     private var rowFillColor: Color {
-        if isCleaned {
-            return Color.primary.opacity(0.025)
-        }
-        return isSelected ? Color.blue.opacity(0.11) : Color.primary.opacity(0.05)
+        isSelected ? Color.blue.opacity(0.11) : Color.primary.opacity(0.05)
     }
 
     private var rowBorderColor: Color {
-        (isSelected && !isCleaned) ? Color.blue.opacity(0.45) : Color.primary.opacity(0.06)
-    }
-
-    private var subtitleText: String {
-        if isCleaned {
-            return "已释放 \(item.formattedFileSize) · 记录已保留（\(item.bundleID)）"
-        }
-        return "\(item.formattedFileSize) · \(item.bundleID)"
-    }
-
-    private var a11yText: String {
-        if isCleaned {
-            return "\(item.appName)，版本 \(item.version)，安装包已自动清理，历史记录已保留"
-        }
-        return "\(item.appName)，版本 \(item.version)，体积 \(item.formattedFileSize)"
+        isSelected ? Color.blue.opacity(0.45) : Color.primary.opacity(0.06)
     }
 
     var body: some View {
@@ -1122,7 +1098,7 @@ private struct ImportedIPARowView: View {
             rowContent
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(a11yText)
+        .accessibilityLabel("\(item.appName)，版本 \(item.version)，体积 \(item.formattedFileSize)")
     }
 
     private var rowContent: some View {
@@ -1140,21 +1116,19 @@ private struct ImportedIPARowView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(rowBorderColor, lineWidth: (isSelected && !isCleaned) ? 1.2 : 0.8)
+                .strokeBorder(rowBorderColor, lineWidth: isSelected ? 1.2 : 0.8)
         )
-        .saturation(isCleaned ? 0 : 1)
-        .opacity(isCleaned ? 0.64 : 1.0)
         .contentShape(Rectangle())
         .hoverEffect(.highlight)
     }
 
     private var leadingIcon: some View {
-        Image(systemName: isCleaned ? "archivebox" : "shippingbox.fill")
+        Image(systemName: "shippingbox.fill")
             .font(.body.weight(.semibold))
-            .foregroundStyle(accentColor)
+            .foregroundStyle(.blue)
             .frame(width: 38, height: 38)
             .background(
-                accentColor.opacity(isCleaned ? 0.12 : 0.14),
+                Color.blue.opacity(0.14),
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
     }
@@ -1163,46 +1137,29 @@ private struct ImportedIPARowView: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(item.appName)
-                    .font(.subheadline.weight(isCleaned ? .medium : .semibold))
-                    .foregroundStyle(isCleaned ? Color.secondary : Color.primary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text("v\(item.version)")
                     .font(.system(size: 10, weight: .semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(accentColor.opacity(0.14))
-                    .foregroundStyle(accentColor)
+                    .background(Color.blue.opacity(0.14))
+                    .foregroundStyle(.blue)
                     .clipShape(Capsule())
-
-                if isCleaned {
-                    Text("已自动清理")
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.16))
-                        .foregroundStyle(Color.secondary)
-                        .clipShape(Capsule())
-                }
             }
 
-            Text(subtitleText)
+            Text("\(item.formattedFileSize) · \(item.bundleID)")
                 .font(.caption2.monospaced())
                 .foregroundStyle(Color.secondary)
                 .lineLimit(1)
         }
     }
 
-    @ViewBuilder
     private var trailingIndicator: some View {
-        if isCleaned {
-            Image(systemName: "checkmark.circle")
-                .font(.subheadline)
-                .foregroundStyle(Color.secondary.opacity(0.7))
-        } else {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(isSelected ? Color.blue : Color.secondary)
-        }
+        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(isSelected ? Color.blue : Color.secondary)
     }
 }

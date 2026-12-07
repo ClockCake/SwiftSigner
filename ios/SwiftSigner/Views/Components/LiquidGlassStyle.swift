@@ -16,14 +16,6 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Codable {
         }
     }
 
-    var shortTitle: String {
-        switch self {
-        case .system: return "自动"
-        case .light: return "浅色"
-        case .dark: return "深色"
-        }
-    }
-
     var iconName: String {
         switch self {
         case .system: return "circle.lefthalf.filled"
@@ -326,16 +318,11 @@ struct ThemeQuickSwitchMenu: View {
                 mode = isCurrentlyDark ? .light : .dark
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: isCurrentlyDark ? AppearanceMode.dark.iconName : AppearanceMode.light.iconName)
-                    .font(.subheadline.weight(.semibold))
-                Text(isCurrentlyDark ? AppearanceMode.dark.shortTitle : AppearanceMode.light.shortTitle)
-                    .font(.caption.weight(.semibold))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .liquidGlassCapsule(interactive: true)
-            .hoverEffect(.highlight)
+            Image(systemName: isCurrentlyDark ? AppearanceMode.dark.iconName : AppearanceMode.light.iconName)
+                .font(.body.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .hoverEffect(.highlight)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isCurrentlyDark ? "当前深色模式，点击切换浅色模式" : "当前浅色模式，点击切换深色模式")

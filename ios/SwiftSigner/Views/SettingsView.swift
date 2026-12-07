@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 设置页面：支持 Light / Dark / 自动外观切换、网页预置证书状态恢复、自有 HTTPS OTA 域名配置与 iPad 宽屏居中双栏布局
+/// 设置页面：支持外观切换、网页预置证书恢复与 iPad 宽屏居中双栏布局
 struct SettingsView: View {
     @EnvironmentObject private var store: SignerStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -14,16 +14,11 @@ struct SettingsView: View {
         store.certificates.first { $0.id == store.selectedCertificateID } ?? store.certificates.first
     }
 
-    private var isHTTPSValid: Bool {
-        let trimmed = store.relayServerURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return trimmed.hasPrefix("https://") && trimmed.count > "https://".count
-    }
-
     /// 应用对外短版本号（优先读取 Info.plist 的 CFBundleShortVersionString）
     private var appShortVersion: String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "1.0.5" : raw
+        return raw.isEmpty ? "1.1" : raw
     }
 
     /// 应用内部构建号（读取 Info.plist 的 CFBundleVersion）
@@ -32,7 +27,7 @@ struct SettingsView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    /// 完整版本展示文本（如 v1.0.5 (Build 5)）
+    /// 完整版本展示文本（如 v1.1 (Build 6)）
     private var appVersionDetailText: String {
         appBuildVersion.isEmpty ? "v\(appShortVersion)" : "v\(appShortVersion) (Build \(appBuildVersion))"
     }
@@ -56,7 +51,6 @@ struct SettingsView: View {
                                 .frame(maxWidth: .infinity)
 
                                 VStack(spacing: 16) {
-                                    otaServerGlassCard
                                     storageGlassCard
                                     aboutGlassCard
                                 }
@@ -70,7 +64,6 @@ struct SettingsView: View {
                             VStack(spacing: 16) {
                                 appearanceGlassCard
                                 webBootstrapGlassCard
-                                otaServerGlassCard
                                 notificationGlassCard
                                 storageGlassCard
                                 aboutGlassCard
@@ -198,38 +191,6 @@ struct SettingsView: View {
         .liquidGlassCard(cornerRadius: 22)
     }
 
-    private var otaServerGlassCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("OTA 安装清单服务（免上传本地直装）", systemImage: "network.badge.shield.half.filled")
-                .font(.subheadline.bold())
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("HTTPS 清单服务域名")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("例如：https://sign.example.com", text: $store.relayServerURL)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline)
-                    .padding(10)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-            }
-
-            Text("仅用于向苹果系统返回不到 1KB 的 manifest.plist 清单，已签名 IPA 全程通过手机本机 127.0.0.1 回环直接安装，零包体上传、无需配置任何密钥。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-
-            if !isHTTPSValid {
-                Label("苹果 itms-services:// 协议要求清单地址必须使用受信任的 https:// 域名。", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            }
-        }
-        .padding(18)
-        .liquidGlassCard(cornerRadius: 22)
-    }
-
     private var notificationGlassCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: $store.enableExpiryNotifications) {
@@ -262,7 +223,7 @@ struct SettingsView: View {
                     Label("安装后自动清理 IPA", systemImage: "externaldrive.badge.checkmark")
                         .font(.subheadline.bold())
                 }
-                Text("应用安装完成后自动删除本地安装包以释放空间，列表保留历史记录并置灰显示。")
+                Text("安装完成后自动清理源包和已签名包，历史记录保留在“已签应用”。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

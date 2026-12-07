@@ -45,7 +45,7 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    /// 安装后自动清理 IPA：应用安装完成后自动删除导入的原包及对应重签临时包，并在列表中保留历史记录且置灰显示
+    /// 安装后自动清理原包和已签名包，历史记录保留在已签应用中
     @Published var autoCleanIPAAfterInstall: Bool {
         didSet {
             UserDefaults.standard.set(autoCleanIPAAfterInstall, forKey: Self.autoCleanAfterInstallKey)
@@ -433,15 +433,14 @@ final class SignerStore: ObservableObject {
         saveAll()
     }
 
-    // MARK: - 源 IPA 导入库管理（支持左滑删除与安装后自动清理置灰）
+    // MARK: - 源 IPA 导入库管理
 
     func localImportedIPAURL(for record: ImportedIPARecord) -> URL {
         importedIPAsDirectory.appendingPathComponent(record.localFileName)
     }
 
-    /// 判断某条导入的源 IPA 是否已清理包体（UI 置灰显示，仅保留记录）
-    func isImportedIPACleaned(_ record: ImportedIPARecord) -> Bool {
-        record.isFileCleaned || !fileManager.fileExists(atPath: localImportedIPAURL(for: record).path)
+    var availableImportedRecords: [ImportedIPARecord] {
+        importedRecords.filter { fileManager.fileExists(atPath: localImportedIPAURL(for: $0).path) }
     }
 
     /// 判断某条已签名 IPA 是否已清理包体
@@ -503,42 +502,25 @@ final class SignerStore: ObservableObject {
 
         try fileManager.createDirectory(at: importedIPAsDirectory, withIntermediateDirectories: true)
 
-        // 若已存在同包名、同版本、同文件名的记录：
-        // - 文件仍在磁盘：更新最新包体并置顶选中，避免重复堆积记录
-        // - 之前已被自动清理置灰：直接将新文件补回原记录并恢复高亮可用状态
+        let recordID = UUID()
+        let localName = "imported_\(recordID.uuidString).ipa"
+        let destinationURL = importedIPAsDirectory.appendingPathComponent(localName)
+        try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
+
+        // 同名同版本的源包仍只保留一份。新包使用独立 ID，避免被旧安装的清理回调删除。
         if let existingIndex = importedRecords.firstIndex(where: {
             $0.bundleID == meta.bundleID
                 && $0.version == meta.shortVersion
                 && $0.originalFileName == originalName
         }) {
-            var existing = importedRecords[existingIndex]
-            let restoredName = "imported_\(existing.id.uuidString).ipa"
-            let destinationURL = importedIPAsDirectory.appendingPathComponent(restoredName)
-            if fileManager.fileExists(atPath: destinationURL.path) {
+            do {
+                try removeImportedIPAFile(importedRecords[existingIndex])
+                importedRecords.remove(at: existingIndex)
+            } catch {
                 try? fileManager.removeItem(at: destinationURL)
+                throw error
             }
-            try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
-            existing.localFileName = restoredName
-            existing.fileSize = fileSize
-            existing.isFileCleaned = false
-            existing.cleanedAt = nil
-            existing.appName = meta.appName
-            existing.buildVersion = meta.buildVersion
-            existing.hasWatchApp = meta.hasWatchApp
-            existing.hasPlugIns = meta.hasPlugIns
-            existing.importedAt = Date()
-
-            importedRecords.remove(at: existingIndex)
-            importedRecords.insert(existing, at: 0)
-            selectedImportedIPAID = existing.id
-            saveAll()
-            return existing
         }
-
-        let recordID = UUID()
-        let localName = "imported_\(recordID.uuidString).ipa"
-        let destinationURL = importedIPAsDirectory.appendingPathComponent(localName)
-        try fileManager.moveItem(at: tempIPAURL, to: destinationURL)
 
         let record = ImportedIPARecord(
             id: recordID,
@@ -550,10 +532,7 @@ final class SignerStore: ObservableObject {
             buildVersion: meta.buildVersion,
             hasWatchApp: meta.hasWatchApp,
             hasPlugIns: meta.hasPlugIns,
-            fileSize: fileSize,
-            importedAt: Date(),
-            isFileCleaned: false,
-            cleanedAt: nil
+            fileSize: fileSize
         )
 
         importedRecords.insert(record, at: 0)
@@ -564,12 +543,32 @@ final class SignerStore: ObservableObject {
 
     /// 手动删除导入记录（左滑删除时同时移除本地源包文件与列表记录）
     func deleteImportedRecord(_ record: ImportedIPARecord) {
-        try? fileManager.removeItem(at: localImportedIPAURL(for: record))
-        importedRecords.removeAll { $0.id == record.id }
-        if selectedImportedIPAID == record.id {
-            selectedImportedIPAID = importedRecords.first(where: { !isImportedIPACleaned($0) })?.id
+        if removeImportedRecord(id: record.id) {
+            saveAll()
         }
-        saveAll()
+    }
+
+    private func removeImportedRecord(id: UUID) -> Bool {
+        guard let index = importedRecords.firstIndex(where: { $0.id == id }) else { return false }
+        do {
+            try removeImportedIPAFile(importedRecords[index])
+        } catch {
+            return false
+        }
+
+        importedRecords.remove(at: index)
+        if selectedImportedIPAID == id {
+            selectedImportedIPAID = availableImportedRecords.first?.id
+        }
+        return true
+    }
+
+    private func removeImportedIPAFile(_ record: ImportedIPARecord) throws {
+        do {
+            try fileManager.removeItem(at: localImportedIPAURL(for: record))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // 包体已不存在，可以移除对应的导入记录。
+        }
     }
 
     // MARK: - IPA 预检与重签名
@@ -615,20 +614,21 @@ final class SignerStore: ObservableObject {
         }
 
         let stageDir = fileManager.temporaryDirectory.appendingPathComponent("input_\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: stageDir, withIntermediateDirectories: true)
         defer {
             try? fileManager.removeItem(at: stageDir)
         }
 
         let stagedIPAURL = stageDir.appendingPathComponent(ipaURL.lastPathComponent)
-        try fileManager.copyItem(at: ipaURL, to: stagedIPAURL)
-
-        var stagedDylibURL: URL?
-        if let dylibURL {
+        // 大包的暂存拷贝放在后台，让签名进度能够及时显示。
+        let stagedDylibURL = try await Task.detached(priority: .userInitiated) { () throws -> URL? in
+            let fileManager = FileManager.default
+            try fileManager.createDirectory(at: stageDir, withIntermediateDirectories: true)
+            try fileManager.copyItem(at: ipaURL, to: stagedIPAURL)
+            guard let dylibURL else { return nil }
             let target = stageDir.appendingPathComponent(dylibURL.lastPathComponent)
             try fileManager.copyItem(at: dylibURL, to: target)
-            stagedDylibURL = target
-        }
+            return target
+        }.value
 
         let password = try KeychainHelper.readPassword(for: certificate.id)
         let p12URL = certsDirectory.appendingPathComponent(certificate.p12FileName)
@@ -690,23 +690,14 @@ final class SignerStore: ObservableObject {
         }
     }
 
-    /// 执行安装完成后的本地包体自动删除，同时保留列表记录并将其置灰
+    /// 清理安装包及导入条目，在已签应用中保留签名记录
     private func performPostInstallAutoClean(signedRecordID: UUID, sourceImportedID: UUID?) {
         let now = Date()
         var mutated = false
 
         withAnimation(.snappy(duration: 0.28)) {
-            if let sourceID = sourceImportedID,
-               let impIdx = importedRecords.firstIndex(where: { $0.id == sourceID }) {
-                try? fileManager.removeItem(at: localImportedIPAURL(for: importedRecords[impIdx]))
-                if !importedRecords[impIdx].isFileCleaned {
-                    importedRecords[impIdx].isFileCleaned = true
-                    importedRecords[impIdx].cleanedAt = now
-                    mutated = true
-                }
-                if selectedImportedIPAID == sourceID {
-                    selectedImportedIPAID = importedRecords.first(where: { !isImportedIPACleaned($0) })?.id
-                }
+            if let sourceID = sourceImportedID {
+                mutated = removeImportedRecord(id: sourceID)
             }
 
             if let signIdx = signedRecords.firstIndex(where: { $0.id == signedRecordID }) {
@@ -822,8 +813,22 @@ final class SignerStore: ObservableObject {
         }
         if let data = try? Data(contentsOf: importedRecordsIndexURL),
            let items = try? decoder.decode([ImportedIPARecord].self, from: data) {
-            importedRecords = items
-            selectedImportedIPAID = items.first(where: { !isImportedIPACleaned($0) })?.id
+            // 旧版会在清理源包后保留导入记录。仅移除确认已无包体的条目。
+            importedRecords = items.filter { record in
+                do {
+                    _ = try fileManager.attributesOfItem(atPath: localImportedIPAURL(for: record).path)
+                    return true
+                } catch {
+                    let code = (error as? CocoaError)?.code
+                    return code != .fileNoSuchFile && code != .fileReadNoSuchFile
+                }
+            }
+            selectedImportedIPAID = availableImportedRecords.first?.id
+            if importedRecords.count != items.count {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .prettyPrinted
+                saveImportedRecords(using: encoder)
+            }
         }
         if let data = try? Data(contentsOf: recordsIndexURL),
            let items = try? decoder.decode([SignedIPARecord].self, from: data) {
@@ -837,11 +842,15 @@ final class SignerStore: ObservableObject {
         if let data = try? encoder.encode(certificates) {
             try? data.write(to: certsIndexURL, options: .atomic)
         }
-        if let data = try? encoder.encode(importedRecords) {
-            try? data.write(to: importedRecordsIndexURL, options: .atomic)
-        }
+        saveImportedRecords(using: encoder)
         if let data = try? encoder.encode(signedRecords) {
             try? data.write(to: recordsIndexURL, options: .atomic)
+        }
+    }
+
+    private func saveImportedRecords(using encoder: JSONEncoder) {
+        if let data = try? encoder.encode(importedRecords) {
+            try? data.write(to: importedRecordsIndexURL, options: .atomic)
         }
     }
 

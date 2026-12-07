@@ -205,7 +205,7 @@ struct CertificateProfile: Identifiable, Codable, Hashable {
     }
 }
 
-/// 导入到签名工具内的源 IPA 记录模型（支持安装完成后自动删除包体并置灰保留记录）
+/// 导入到签名工具内的源 IPA 记录模型
 struct ImportedIPARecord: Identifiable, Codable, Hashable, Sendable {
     let id: UUID
     /// 原始导入时的文件名
@@ -228,10 +228,6 @@ struct ImportedIPARecord: Identifiable, Codable, Hashable, Sendable {
     var fileSize: Int64
     /// 导入时间
     var importedAt: Date
-    /// 包体文件是否已在安装成功后自动清理（记录仍保留并置灰显示）
-    var isFileCleaned: Bool
-    /// 包体自动清理时间
-    var cleanedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -245,8 +241,6 @@ struct ImportedIPARecord: Identifiable, Codable, Hashable, Sendable {
         case hasPlugIns
         case fileSize
         case importedAt
-        case isFileCleaned
-        case cleanedAt
     }
 
     init(
@@ -260,9 +254,7 @@ struct ImportedIPARecord: Identifiable, Codable, Hashable, Sendable {
         hasWatchApp: Bool,
         hasPlugIns: Bool,
         fileSize: Int64,
-        importedAt: Date = Date(),
-        isFileCleaned: Bool = false,
-        cleanedAt: Date? = nil
+        importedAt: Date = Date()
     ) {
         self.id = id
         self.originalFileName = originalFileName
@@ -275,8 +267,6 @@ struct ImportedIPARecord: Identifiable, Codable, Hashable, Sendable {
         self.hasPlugIns = hasPlugIns
         self.fileSize = fileSize
         self.importedAt = importedAt
-        self.isFileCleaned = isFileCleaned
-        self.cleanedAt = cleanedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -292,8 +282,6 @@ struct ImportedIPARecord: Identifiable, Codable, Hashable, Sendable {
         hasPlugIns = try container.decodeIfPresent(Bool.self, forKey: .hasPlugIns) ?? false
         fileSize = try container.decode(Int64.self, forKey: .fileSize)
         importedAt = try container.decode(Date.self, forKey: .importedAt)
-        isFileCleaned = try container.decodeIfPresent(Bool.self, forKey: .isFileCleaned) ?? false
-        cleanedAt = try container.decodeIfPresent(Date.self, forKey: .cleanedAt)
     }
 
     /// 格式化展示文件体积（如 64.2 MB）
@@ -319,7 +307,7 @@ struct SignedIPARecord: Identifiable, Codable, Hashable, Sendable {
     var certificateName: String
     /// 签名完成时间
     var signedAt: Date
-    /// 关联的导入源 IPA 记录 ID（用于安装完成后联动清理源包并置灰）
+    /// 关联的导入源 IPA 记录 ID，用于安装完成后清理对应源包
     var sourceImportedID: UUID?
     /// 本地重签包体是否已在安装完成后自动清理
     var isFileCleaned: Bool

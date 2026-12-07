@@ -112,9 +112,18 @@ struct CertificateListView: View {
             }
             .navigationTitle("证书与有效期")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                let appearanceItem = ToolbarItem(placement: .topBarTrailing) {
                     ThemeQuickSwitchMenu(mode: $store.appearanceMode)
                 }
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *) {
+                    appearanceItem.sharedBackgroundVisibility(.hidden)
+                } else {
+                    appearanceItem
+                }
+                #else
+                appearanceItem
+                #endif
             }
             .onChange(of: nav.triggerImportCertSheet) { _, shouldOpen in
                 if shouldOpen {
