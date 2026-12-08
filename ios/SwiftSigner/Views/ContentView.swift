@@ -5,6 +5,7 @@ enum AppSectionTab: String, Hashable {
     case certificates
     case sign
     case signedApps
+    case location
     case settings
 }
 
@@ -12,6 +13,8 @@ enum AppSectionTab: String, Hashable {
 struct ContentView: View {
     @EnvironmentObject private var store: SignerStore
     @EnvironmentObject private var nav: NavigationCoordinator
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var updater = AppUpdateService.shared
 
     var body: some View {
         TabView(selection: $nav.selectedTab) {
@@ -32,11 +35,30 @@ struct ContentView: View {
             }
             .badge(store.availableSignedPackageCount)
 
+            Tab("定位", systemImage: "location.circle", value: .location) {
+                LocationSimulatorView()
+            }
+
             Tab("设置", systemImage: "gearshape", value: .settings) {
                 SettingsView()
             }
+            .badge(updater.hasAvailableUpdate ? Text("新") : nil)
         }
         .tabViewStyle(.sidebarAdaptable)
+        .task {
+            await updater.checkForUpdatesIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await updater.checkForUpdatesIfNeeded() }
+            }
+        }
+        .sheet(isPresented: $updater.isShowingUpdateSheet) {
+            AppUpdateSheet(updater: updater)
+                .environmentObject(store)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .onOpenURL { url in
             let ext = url.pathExtension.lowercased()
             guard ext == "ipa" else { return }

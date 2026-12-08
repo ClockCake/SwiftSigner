@@ -69,8 +69,8 @@ final class SignerStore: ObservableObject {
     private static let autoCleanAfterInstallKey = "com.swiftsigner.settings.autoCleanIPAAfterInstall"
     private static let bootstrappedFingerprintKey = "com.swiftsigner.bootstrap.importedFingerprint"
 
-    /// 默认占位域名，若通过网页端重签安装，启动时会自动替换为实际网页 HTTPS 域名
-    static let defaultRelayServerURL = "https://sign.yourdomain.com"
+    /// 内置默认 HTTPS 清单服务地址（固定指向自有分发站，无需用户手动配置）
+    static let defaultRelayServerURL = "https://plume.itimes.dev"
 
     private let fileManager = FileManager.default
     private let signingService = SigningService()
@@ -81,7 +81,13 @@ final class SignerStore: ObservableObject {
     init() {
         let savedAppearance = UserDefaults.standard.string(forKey: Self.appearanceModeKey) ?? AppearanceMode.system.rawValue
         self.appearanceMode = AppearanceMode(rawValue: savedAppearance) ?? .system
-        self.relayServerURL = UserDefaults.standard.string(forKey: Self.relayServerURLKey) ?? Self.defaultRelayServerURL
+        let savedRelay = (UserDefaults.standard.string(forKey: Self.relayServerURLKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if savedRelay.isEmpty || savedRelay.contains("yourdomain.com") {
+            self.relayServerURL = Self.defaultRelayServerURL
+        } else {
+            self.relayServerURL = savedRelay
+        }
         if UserDefaults.standard.object(forKey: Self.expiryNotifyKey) == nil {
             self.enableExpiryNotifications = true
         } else {
@@ -658,6 +664,60 @@ final class SignerStore: ObservableObject {
         signedRecords.insert(record, at: 0)
         saveAll()
         return record
+    }
+
+    /// 供应用原地自更新使用的临时签名（不写入「已签应用」历史，强制保持当前 Bundle ID 以覆盖安装）
+    func signSelfUpdateIPA(
+        ipaURL: URL,
+        certificate: CertificateProfile,
+        outputDirectory: URL,
+        progressHandler: (@Sendable (SigningStage, Double) -> Void)? = nil
+    ) async throws -> SignedIPARecord {
+        let password = try KeychainHelper.readPassword(for: certificate.id)
+        let p12URL = certsDirectory.appendingPathComponent(certificate.p12FileName)
+        let provURL = certsDirectory.appendingPathComponent(certificate.provisionFileName)
+        let currentBundleID = Bundle.main.bundleIdentifier
+        let currentDisplayName = Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String
+
+        let options = SignJobOptions(
+            inputIPAURL: ipaURL,
+            certificate: certificate,
+            p12Password: password,
+            customAppName: currentDisplayName,
+            customBundleID: currentBundleID,
+            customVersion: nil,
+            injectDylibURL: nil,
+            removeWatchApp: true,
+            removeExtensions: false,
+            enableFileSharing: true,
+            sourceImportedID: nil
+        )
+
+        return try await signingService.signIPA(
+            options: options,
+            p12URL: p12URL,
+            provisionURL: provURL,
+            outputDirectory: outputDirectory,
+            progressHandler: progressHandler
+        )
+    }
+
+    /// 供应用原地自更新使用的本机回环安装链接（安装传输完成后自动清理临时目录）
+    func prepareSelfUpdateInstallURL(
+        ipaFileURL: URL,
+        record: SignedIPARecord,
+        cleanupDirectory: URL
+    ) async throws -> URL {
+        try await localInstaller.prepareInstallURL(
+            ipaFileURL: ipaFileURL,
+            record: record,
+            serverBaseURL: relayServerURL
+        ) {
+            Task.detached {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? FileManager.default.removeItem(at: cleanupDirectory)
+            }
+        }
     }
 
     // MARK: - 已签名应用管理、本地回环免上传直装与安装完成自动清理

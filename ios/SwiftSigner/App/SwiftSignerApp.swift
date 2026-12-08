@@ -30,10 +30,15 @@ struct SwiftSignerApp: App {
                 }
                 .keyboardShortcut("3", modifiers: [.command])
 
+                Button("虚拟定位") {
+                    nav.selectedTab = .location
+                }
+                .keyboardShortcut("4", modifiers: [.command])
+
                 Button("系统设置") {
                     nav.selectedTab = .settings
                 }
-                .keyboardShortcut("4", modifiers: [.command])
+                .keyboardShortcut("5", modifiers: [.command])
 
                 Divider()
 

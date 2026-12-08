@@ -70,4 +70,15 @@ final class NavigationCoordinator: ObservableObject {
     @Published var selectedTab: AppSectionTab = .certificates
     @Published var triggerImportCertSheet: Bool = false
     @Published var triggerPickIPADialog: Bool = false
+
+    init() {
+        #if DEBUG
+        // 调试用：通过启动参数直接打开指定页面，如 `-initialTab location`
+        if let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-initialTab"),
+           index + 1 < ProcessInfo.processInfo.arguments.count,
+           let tab = AppSectionTab(rawValue: ProcessInfo.processInfo.arguments[index + 1]) {
+            selectedTab = tab
+        }
+        #endif
+    }
 }

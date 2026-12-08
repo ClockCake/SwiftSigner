@@ -15,6 +15,8 @@
   - Web 端对上传的 `.p12` 与 `.mobileprovision` 在重签结束瞬间立即从磁盘物理抹除；临时签名产物 15 分钟自动销毁。
 - **全功能端侧 IPA 重签名**：内置裁剪适配 iOS 沙盒的 `zhlynn/zsign`（C++17）与多架构静态 `OpenSSL 3.6.5`（含 `legacy` 算法支持），配合 `ZIPFoundation` 流式解包打包，支持修改应用名称、Bundle ID、版本号、清理 `Watch` / `PlugIns` 扩展组件及注入 `.dylib` 动态库。
 - **免上传本机回环极速安装**：App 内重签完成的 IPA 无需上传服务器，直接由内置 `Network.framework` 回环服务在手机本地 `127.0.0.1` 流式分发，服务端仅动态返回不到 `1 KB` 的标准 `manifest.plist` 清单即可秒级拉起系统桌面安装，零服务器带宽与磁盘消耗，也无需配置任何中转密钥。
+- **免电脑虚拟定位（iOS 17.4+ / iOS 27+ 本机直配）**：基于 [idevice](https://github.com/jkcoxson/idevice)（MIT）经 LocalDevVPN 本机回环连接系统 RemotePairing 开发者服务，自动下载并挂载开发者镜像（26.4+ 走 Cryptex），直接修改**系统全局定位**；iOS 27+ 支持免电脑本机直接配对（iOS 18~26 支持导入 iloader 配对文件）；采用全屏大地图优先的液态玻璃交互，支持地图点选 / 地点搜索 / 经纬度输入（WGS-84、GCJ-02、BD-09 自动换算）、收藏与最近、一键还原真实 GPS。设备重启后需重新应用。
+- **App 内自动检查与一键原地覆盖更新**：启动或回到前台自动检查公开 GitHub Releases 最新版本，发现新版本后弹窗提醒并在「设置」显示红点；点击「立即原地更新」自动下载最新母包、使用本地当前证书并保持相同 Bundle ID 端侧重签，再通过本机回环拉起系统覆盖安装，无需卸载、零数据丢失。
 
 ---
 
@@ -50,13 +52,15 @@ SwiftSigner/
 │   ├── project.yml                    # XcodeGen 工程配置文件
 │   ├── Vendor/
 │   │   ├── zsign/                     # 适配 iOS 的 zhlynn/zsign C++ 核心源码
+│   │   ├── idevice/                   # jkcoxson/idevice (MIT) 预编译 FFI 静态库，用于虚拟定位
 │   │   └── OpenSSL.xcframework/       # iOS 真机 (arm64/arm64e) 与模拟器静态 OpenSSL 库
 │   └── SwiftSigner/
 │       ├── App/SwiftSignerApp.swift   # 应用入口
 │       ├── Bridge/                    # ObjC++ 桥接层 (ZSignBridge.h / .mm)
 │       ├── Models/                    # 证书双源有效期与已签名记录模型
 │       ├── Services/                  # Keychain、描述文件解析、流式打包、签名流水线、本地回环直装
-│       ├── Views/                     # 证书列表、IPA 签名、已签应用、设置页面
+│       │   └── Location/              # 虚拟定位：idevice 桥接、端口发现、开发者镜像、坐标系转换
+│       ├── Views/                     # 证书列表、IPA 签名、已签应用、虚拟定位、设置页面
 │       └── Resources/Info.plist
 ├── web/
 │   ├── Dockerfile                     # 多阶段构建镜像（自动编译 Linux zsign + Node 服务）

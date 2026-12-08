@@ -14,8 +14,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     PRODUCT_BUNDLE_IDENTIFIER: com.swiftsigner.app
-    MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.2"
+    CURRENT_PROJECT_VERSION: "7"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     ENABLE_BITCODE: NO
@@ -47,6 +47,9 @@ targets:
       - sdk: Network.framework
       - sdk: Security.framework
       - sdk: UserNotifications.framework
+      - sdk: MapKit.framework
+      - sdk: CoreLocation.framework
+      - sdk: SystemConfiguration.framework
     info:
       path: SwiftSigner/Resources/Info.plist
       properties:
@@ -78,6 +81,14 @@ targets:
               - public.archive
         LSApplicationQueriesSchemes:
           - itms-services
+        UIBackgroundModes:
+          - location
+        NSLocationWhenInUseUsageDescription: 用于在地图上显示当前位置，并在虚拟定位期间保持应用连接。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 虚拟定位生效期间需要在后台保持与本机开发者服务的连接，以免模拟定位中断。
+        NSLocalNetworkUsageDescription: 用于本机配对及发现并连接 RemotePairing 开发者服务以修改系统定位。
+        NSBonjourServices:
+          - _remotepairing._tcp
+          - _remotepairing-pairable-host._tcp
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     settings:
@@ -90,6 +101,15 @@ targets:
           - $(PROJECT_DIR)/Vendor/zsign/common
           - $(PROJECT_DIR)/Vendor/zsign/third-party/minizip
           - $(PROJECT_DIR)/Vendor/OpenSSL.xcframework/ios-arm64_arm64e/Headers
+        SWIFT_INCLUDE_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/Vendor/idevice
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/Vendor/idevice
+        "OTHER_LDFLAGS[sdk=iphoneos*]":
+          - $(inherited)
+          - -lidevice_ffi
         GCC_PREPROCESSOR_DEFINITIONS:
           - $(inherited)
           - ZSIGN_VERSION=0.6.0

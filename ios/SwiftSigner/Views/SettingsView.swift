@@ -3,6 +3,7 @@ import SwiftUI
 /// 设置页面：支持外观切换、网页预置证书恢复与 iPad 宽屏居中双栏布局
 struct SettingsView: View {
     @EnvironmentObject private var store: SignerStore
+    @StateObject private var updater = AppUpdateService.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var storageUsageText: String = "计算中..."
@@ -18,7 +19,7 @@ struct SettingsView: View {
     private var appShortVersion: String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "1.1" : raw
+        return raw.isEmpty ? "1.2" : raw
     }
 
     /// 应用内部构建号（读取 Info.plist 的 CFBundleVersion）
@@ -295,6 +296,50 @@ struct SettingsView: View {
                 .font(.caption)
             LabeledContent("凭据保护", value: "AES-256-GCM 预置 + Keychain")
                 .font(.caption)
+
+            Divider()
+                .padding(.vertical, 2)
+
+            if let release = updater.availableRelease {
+                Button {
+                    updater.isShowingUpdateSheet = true
+                } label: {
+                    Label("发现新版本 v\(release.version) · 立即原地更新", systemImage: "arrow.down.circle.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(
+                            Capsule().fill(LinearGradient(colors: [.blue, .cyan], startPoint: .leading, endPoint: .trailing))
+                        )
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    Task { await updater.checkForUpdates(manual: true) }
+                } label: {
+                    HStack(spacing: 6) {
+                        if updater.isChecking {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        Text(updater.isChecking ? "正在检查 GitHub Release…" : "检查新版本")
+                    }
+                    .font(.caption.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .liquidGlassCapsule(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(updater.isChecking)
+            }
+
+            if let message = updater.lastCheckMessage {
+                Text(message)
+                    .font(.caption2)
+                    .foregroundStyle(updater.hasAvailableUpdate ? Color.blue : Color.secondary)
+            }
         }
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
