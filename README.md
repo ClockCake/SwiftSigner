@@ -4,6 +4,24 @@
 
 ---
 
+## 界面预览
+
+### iOS 客户端
+
+| 证书 | 签名 | 已签应用 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/certificates.png" alt="证书首页" width="240"> | <img src="docs/screenshots/sign.png" alt="签名首页" width="240"> | <img src="docs/screenshots/signed-apps.png" alt="已签应用首页" width="240"> |
+
+| 定位 | 设置 |
+| :---: | :---: |
+| <img src="docs/screenshots/location.png" alt="定位首页" width="240"> | <img src="docs/screenshots/settings.png" alt="设置首页" width="240"> |
+
+### [Web 在线签名分发站](https://plume.itimes.dev/)
+
+![Web 在线签名分发站首页](docs/screenshots/website.png)
+
+---
+
 ## 核心特性
 
 - **GitHub Release 最新母包自动同步与无感替换**：Web 服务端内置 Release 巡检引擎（基于 HTTP `ETag` 条件请求与 `SHA-256` 摘要校验），每当仓库发布新版本（如 `v1.0.2`），服务器自动拉取最新未签名 IPA、原子替换掉旧版本（如 `v1.0.1`）并清理旧包残留，始终仅保留唯一最新版本供用户在线重签。
