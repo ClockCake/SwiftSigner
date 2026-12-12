@@ -160,6 +160,7 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
               removeExtensions:NO
              enableFileSharing:NO
                     weakInject:YES
+                   entitlementsPath:nil
                          error:error];
 }
 
@@ -175,6 +176,7 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
      removeExtensions:(BOOL)removeExtensions
     enableFileSharing:(BOOL)enableFileSharing
            weakInject:(BOOL)weakInject
+     entitlementsPath:(nullable NSString *)entitlementsPath
                 error:(NSError * _Nullable * _Nullable)error {
     [self ensureOpenSSLProvidersLoaded];
 
@@ -239,7 +241,7 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
             "",             // strCertFile（使用 p12 时留空）
             strP12Path,     // strPKeyFile（直接传入 .p12 路径）
             strProvPath,    // strProvFile
-            "",             // strEntitleFile（自动从描述文件提取）
+            entitlementsPath.UTF8String ?: "",  // 未指定时从描述文件提取
             strPassword,    // strPassword
             false,          // bAdhoc
             true,           // bSHA256Only（iOS 12+ 标准 SHA-256 签名）

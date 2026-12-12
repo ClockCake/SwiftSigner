@@ -69,7 +69,7 @@ final class IPAPackager {
     }
 
     /// 读取 .app 目录中的 Info.plist 与子组件状态
-    func inspectAppBundle(at appBundleURL: URL) throws -> AppBundleMetadata {
+    func inspectAppBundle(at appBundleURL: URL, requireVersionInfo: Bool = false) throws -> AppBundleMetadata {
         let infoPlistURL = appBundleURL.appendingPathComponent("Info.plist")
         let plistData = try Data(contentsOf: infoPlistURL)
 
@@ -94,9 +94,12 @@ final class IPAPackager {
             resolvedName = appBundleURL.deletingPathExtension().lastPathComponent
         }
 
-        let bundleID = (dict["CFBundleIdentifier"] as? String) ?? "com.unknown.app"
-        let shortVersion = (dict["CFBundleShortVersionString"] as? String) ?? (dict["CFBundleVersion"] as? String) ?? "1.0.0"
-        let buildVersion = (dict["CFBundleVersion"] as? String) ?? shortVersion
+        let bundleID = dict["CFBundleIdentifier"] as? String
+        let shortVersion = dict["CFBundleShortVersionString"] as? String
+        let buildVersion = dict["CFBundleVersion"] as? String
+        if requireVersionInfo, [bundleID, shortVersion, buildVersion].contains(where: { $0?.isEmpty != false }) {
+            throw IPAPackagerError.invalidInfoPlist
+        }
 
         let watchDir = appBundleURL.appendingPathComponent("Watch", isDirectory: true)
         let plugInsDir = appBundleURL.appendingPathComponent("PlugIns", isDirectory: true)
@@ -108,9 +111,9 @@ final class IPAPackager {
         return AppBundleMetadata(
             appBundleURL: appBundleURL,
             appName: resolvedName,
-            bundleID: bundleID,
-            shortVersion: shortVersion,
-            buildVersion: buildVersion,
+            bundleID: bundleID ?? "com.unknown.app",
+            shortVersion: shortVersion ?? buildVersion ?? "1.0.0",
+            buildVersion: buildVersion ?? shortVersion ?? "1.0.0",
             hasWatchApp: hasWatch,
             hasPlugIns: hasPlugIns
         )

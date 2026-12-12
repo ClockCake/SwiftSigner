@@ -299,6 +299,8 @@ struct SignedIPARecord: Identifiable, Codable, Hashable, Sendable {
     var bundleID: String
     /// 版本号
     var version: String
+    /// OTA 清单使用签名后 Info.plist 的 CFBundleVersion。
+    var buildVersion: String
     /// 本地签名后的 IPA 文件名
     var ipaFileName: String
     /// IPA 文件大小（字节）
@@ -319,6 +321,7 @@ struct SignedIPARecord: Identifiable, Codable, Hashable, Sendable {
         case appName
         case bundleID
         case version
+        case buildVersion
         case ipaFileName
         case fileSize
         case certificateName
@@ -333,6 +336,7 @@ struct SignedIPARecord: Identifiable, Codable, Hashable, Sendable {
         appName: String,
         bundleID: String,
         version: String,
+        buildVersion: String,
         ipaFileName: String,
         fileSize: Int64,
         certificateName: String,
@@ -345,6 +349,7 @@ struct SignedIPARecord: Identifiable, Codable, Hashable, Sendable {
         self.appName = appName
         self.bundleID = bundleID
         self.version = version
+        self.buildVersion = buildVersion
         self.ipaFileName = ipaFileName
         self.fileSize = fileSize
         self.certificateName = certificateName
@@ -361,6 +366,7 @@ struct SignedIPARecord: Identifiable, Codable, Hashable, Sendable {
         appName = try container.decode(String.self, forKey: .appName)
         bundleID = try container.decode(String.self, forKey: .bundleID)
         version = try container.decode(String.self, forKey: .version)
+        buildVersion = try container.decodeIfPresent(String.self, forKey: .buildVersion) ?? version
         ipaFileName = try container.decode(String.self, forKey: .ipaFileName)
         fileSize = try container.decode(Int64.self, forKey: .fileSize)
         certificateName = try container.decode(String.self, forKey: .certificateName)

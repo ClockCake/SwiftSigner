@@ -38,7 +38,8 @@ final class AppUpdateService: ObservableObject {
         case downloading(progress: Double, detail: String)
         case signing(progress: Double, detail: String)
         case launchingInstaller
-        case promptTriggered(installURL: URL)
+        case awaitingDownload(build: String)
+        case transferred(build: String)
         case failed(String)
 
         var isRunning: Bool {
@@ -60,11 +61,12 @@ final class AppUpdateService: ObservableObject {
 
     private var downloadController: ReleaseDownloadController?
     private var updateTask: Task<Void, Never>?
+    private var currentAttempt: UUID?
 
     var currentVersion: String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "1.3" : raw
+        return raw.isEmpty ? "1.3.1" : raw
     }
 
     var currentBundleID: String {
@@ -100,7 +102,7 @@ final class AppUpdateService: ObservableObject {
 
     /// 检查 GitHub Releases 最新版本
     func checkForUpdates(manual: Bool) async {
-        guard !isChecking else { return }
+        guard !isChecking, !installPhase.isRunning else { return }
         isChecking = true
         if manual {
             lastCheckMessage = nil
@@ -109,6 +111,11 @@ final class AppUpdateService: ObservableObject {
 
         do {
             let latest = try await fetchLatestGitHubRelease()
+            guard !installPhase.isRunning else { return }
+            if latest.ipaDownloadURL != availableRelease?.ipaDownloadURL {
+                currentAttempt = nil
+                installPhase = .idle
+            }
             let now = Date()
             lastCheckedAt = now
             UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.lastCheckTimeKey)
@@ -158,7 +165,9 @@ final class AppUpdateService: ObservableObject {
             store.relayServerURL = SignerStore.defaultRelayServerURL
         }
 
-        updateTask?.cancel()
+        let attempt = UUID()
+        currentAttempt = attempt
+        installPhase = .downloading(progress: 0, detail: "正在连接 GitHub Release…")
         updateTask = Task { [weak self] in
             guard let self else { return }
             let workDir = FileManager.default.temporaryDirectory
@@ -169,15 +178,18 @@ final class AppUpdateService: ObservableObject {
                 if !keepWorkDirForInstall {
                     try? FileManager.default.removeItem(at: workDir)
                 }
-                self.downloadController = nil
+                if self.currentAttempt == attempt {
+                    self.downloadController = nil
+                    self.updateTask = nil
+                }
             }
 
             do {
                 try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 
                 // 1. 下载最新未签名母包
-                installPhase = .downloading(progress: 0, detail: "正在连接 GitHub Release…")
-                let downloadedIPA = try await downloadReleaseIPA(release: release, into: workDir)
+                try Task.checkCancellation()
+                let downloadedIPA = try await downloadReleaseIPA(release: release, into: workDir, attempt: attempt)
                 try Task.checkCancellation()
 
                 // 2. 使用本地证书 + 当前 Bundle ID 原地重签
@@ -185,9 +197,11 @@ final class AppUpdateService: ObservableObject {
                 let signedRecord = try await store.signSelfUpdateIPA(
                     ipaURL: downloadedIPA,
                     certificate: certificate,
+                    expectedVersion: release.version,
                     outputDirectory: workDir
                 ) { stage, progress in
                     Task { @MainActor in
+                        guard self.currentAttempt == attempt, case .signing = self.installPhase else { return }
                         self.installPhase = .signing(progress: progress, detail: stage.rawValue)
                     }
                 }
@@ -201,34 +215,51 @@ final class AppUpdateService: ObservableObject {
                 let installURL = try await store.prepareSelfUpdateInstallURL(
                     ipaFileURL: signedIPAURL,
                     record: signedRecord,
-                    cleanupDirectory: workDir
+                    cleanupDirectory: workDir,
+                    onSessionEnded: { [weak self] in
+                        Task { @MainActor in
+                            guard let self, self.currentAttempt == attempt else { return }
+                            switch self.installPhase {
+                            case .launchingInstaller, .awaitingDownload:
+                                self.installPhase = .failed("本次安装会话已结束，系统尚未取完安装包。请重新发起更新。")
+                            default:
+                                break
+                            }
+                        }
+                    },
+                    onIPADownloaded: { [weak self] in
+                        Task { @MainActor in
+                            guard let self, self.currentAttempt == attempt else { return }
+                            self.installPhase = .transferred(build: signedRecord.buildVersion)
+                            // 若下次启动仍是旧版本，允许立即检查本次更新。
+                            self.lastCheckedAt = nil
+                            UserDefaults.standard.removeObject(forKey: Self.lastCheckTimeKey)
+                        }
+                    }
                 )
                 keepWorkDirForInstall = true
-                installPhase = .promptTriggered(installURL: installURL)
-
+                try Task.checkCancellation()
+                guard case .launchingInstaller = installPhase else { return }
                 let opened = await UIApplication.shared.open(installURL)
-                if !opened {
-                    installPhase = .failed("未能拉起系统安装弹窗，请点击下方按钮重试。")
-                }
+                guard currentAttempt == attempt, case .launchingInstaller = installPhase else { return }
+                installPhase = opened
+                    ? .awaitingDownload(build: signedRecord.buildVersion)
+                    : .failed("系统未能打开安装链接，请重新发起更新。")
             } catch is CancellationError {
-                installPhase = .idle
+                if currentAttempt == attempt { installPhase = .idle }
             } catch {
-                installPhase = .failed(error.localizedDescription)
+                if currentAttempt == attempt { installPhase = .failed(error.localizedDescription) }
             }
         }
     }
 
     func cancelUpdate() {
+        currentAttempt = nil
         downloadController?.cancel()
         downloadController = nil
         updateTask?.cancel()
         updateTask = nil
         installPhase = .idle
-    }
-
-    func reopenSystemInstallPrompt() {
-        guard case .promptTriggered(let url) = installPhase else { return }
-        UIApplication.shared.open(url)
     }
 
     func resetInstallError() {
@@ -338,10 +369,11 @@ final class AppUpdateService: ObservableObject {
 
     private func selectIPAAsset(from assets: [GitHubAssetDTO]) -> GitHubAssetDTO? {
         let ipaAssets = assets.filter { $0.name.lowercased().hasSuffix(".ipa") }
-        return ipaAssets.first(where: { $0.name.lowercased().contains("swiftsigner") }) ?? ipaAssets.first
+        return ipaAssets.first { $0.name.lowercased() == "swiftsigner-unsigned.ipa" }
+            ?? (ipaAssets.count == 1 ? ipaAssets.first : nil)
     }
 
-    private func downloadReleaseIPA(release: AppReleaseInfo, into directory: URL) async throws -> URL {
+    private func downloadReleaseIPA(release: AppReleaseInfo, into directory: URL, attempt: UUID) async throws -> URL {
         let destination = directory.appendingPathComponent(release.ipaFileName)
         let controller = ReleaseDownloadController()
         self.downloadController = controller
@@ -351,9 +383,10 @@ final class AppUpdateService: ObservableObject {
             expectedBytes: release.ipaSizeBytes
         ) { [weak self] progress, written, total in
             Task { @MainActor in
+                guard let self, self.currentAttempt == attempt, case .downloading = self.installPhase else { return }
                 let writtenText = ByteCountFormatter.string(fromByteCount: written, countStyle: .file)
                 let totalText = total > 0 ? ByteCountFormatter.string(fromByteCount: total, countStyle: .file) : release.formattedSize
-                self?.installPhase = .downloading(
+                self.installPhase = .downloading(
                     progress: progress,
                     detail: "正在下载母包：\(writtenText) / \(totalText)"
                 )

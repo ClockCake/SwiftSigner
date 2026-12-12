@@ -670,6 +670,7 @@ final class SignerStore: ObservableObject {
     func signSelfUpdateIPA(
         ipaURL: URL,
         certificate: CertificateProfile,
+        expectedVersion: String,
         outputDirectory: URL,
         progressHandler: (@Sendable (SigningStage, Double) -> Void)? = nil
     ) async throws -> SignedIPARecord {
@@ -698,26 +699,29 @@ final class SignerStore: ObservableObject {
             p12URL: p12URL,
             provisionURL: provURL,
             outputDirectory: outputDirectory,
+            selfUpdateVersion: expectedVersion,
             progressHandler: progressHandler
         )
     }
 
-    /// 供应用原地自更新使用的本机回环安装链接（安装传输完成后自动清理临时目录）
+    /// 直到安装会话结束才清理包体，以便系统分段下载或补取。
     func prepareSelfUpdateInstallURL(
         ipaFileURL: URL,
         record: SignedIPARecord,
-        cleanupDirectory: URL
+        cleanupDirectory: URL,
+        onSessionEnded: @escaping @Sendable () -> Void,
+        onIPADownloaded: @escaping @Sendable () -> Void
     ) async throws -> URL {
         try await localInstaller.prepareInstallURL(
             ipaFileURL: ipaFileURL,
             record: record,
-            serverBaseURL: relayServerURL
-        ) {
-            Task.detached {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            serverBaseURL: relayServerURL,
+            onSessionEnded: {
                 try? FileManager.default.removeItem(at: cleanupDirectory)
-            }
-        }
+                onSessionEnded()
+            },
+            onIPADownloaded: onIPADownloaded
+        )
     }
 
     // MARK: - 已签名应用管理、本地回环免上传直装与安装完成自动清理

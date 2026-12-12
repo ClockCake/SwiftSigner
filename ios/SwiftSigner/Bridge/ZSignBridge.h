@@ -42,8 +42,9 @@ NS_ASSUME_NONNULL_BEGIN
      removeExtensions:(BOOL)removeExtensions
     enableFileSharing:(BOOL)enableFileSharing
            weakInject:(BOOL)weakInject
+     entitlementsPath:(nullable NSString *)entitlementsPath
                 error:(NSError * _Nullable * _Nullable)error
-    NS_SWIFT_NAME(signApp(atPath:p12Path:p12Password:provisionPath:bundleID:bundleName:bundleVersion:dylibPath:removeWatchApp:removeExtensions:enableFileSharing:weakInject:));
+    NS_SWIFT_NAME(signApp(atPath:p12Path:p12Password:provisionPath:bundleID:bundleName:bundleVersion:dylibPath:removeWatchApp:removeExtensions:enableFileSharing:weakInject:entitlementsPath:));
 
 /// 从本地 .p12 文件精确读取 X.509 证书到期时间（NotAfter）
 + (nullable NSDate *)extractP12ExpirationDate:(NSString *)p12Path

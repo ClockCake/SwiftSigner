@@ -36,11 +36,22 @@ private struct LocalManifestPayload: Encodable {
 /// 在 App 内启动仅监听 127.0.0.1 的微型 HTTP/1.1（含 Range 分段）文件流服务，
 /// 配合远端 HTTPS 动态返回 1KB manifest.plist，实现零 IPA 上传、本机内存级极速安装。
 final class LocalOTAInstaller: @unchecked Sendable {
-    private struct HostedItem {
+    /// 会话和各个并发请求的传输进度只在 serverQueue 上读写。
+    private final class HostedItem: @unchecked Sendable {
         let token: String
         let fileURL: URL
-        let createdAt: Date
-        let onCompleted: @Sendable () -> Void
+        let onSessionEnded: (@Sendable () -> Void)?
+        var onCompleted: (@Sendable () -> Void)?
+        var sentRanges = RangeSet<Int64>()
+        var expiresAt = DispatchTime.now() + LocalOTAInstaller.idleTimeoutSeconds
+
+        init(token: String, fileURL: URL, onSessionEnded: (@Sendable () -> Void)?,
+             onCompleted: @escaping @Sendable () -> Void) {
+            self.token = token
+            self.fileURL = fileURL
+            self.onSessionEnded = onSessionEnded
+            self.onCompleted = onCompleted
+        }
     }
 
     private enum ByteRangeDecision {
@@ -61,13 +72,12 @@ final class LocalOTAInstaller: @unchecked Sendable {
     private var listener: NWListener?
     private var listeningPort: UInt16?
     private var hostedItems: [String: HostedItem] = [:]
-    private var completedTokens: Set<String> = []
     private var idleShutdownWorkItem: DispatchWorkItem?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
 
     deinit {
-        let currentListener = listener
-        currentListener?.cancel()
+        listener?.cancel()
+        for item in hostedItems.values { item.onSessionEnded?() }
     }
 
     /// 准备本地回环安装会话并返回可直接拉起系统弹窗的 itms-services:// URL（零网络预请求、零包体上传）
@@ -75,6 +85,7 @@ final class LocalOTAInstaller: @unchecked Sendable {
         ipaFileURL: URL,
         record: SignedIPARecord,
         serverBaseURL: String,
+        onSessionEnded: (@Sendable () -> Void)? = nil,
         onIPADownloaded: @escaping @Sendable () -> Void
     ) async throws -> URL {
         let trimmedBase = serverBaseURL
@@ -93,18 +104,19 @@ final class LocalOTAInstaller: @unchecked Sendable {
             throw LocalOTAInstallError.missingLocalIPA
         }
 
-        await beginOrRefreshBackgroundKeepAlive()
-
         let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let port = try await ensureLoopbackListenerRunning(
+        let item = HostedItem(
             token: token,
-            ipaFileURL: ipaFileURL,
+            fileURL: ipaFileURL,
+            onSessionEnded: onSessionEnded,
             onCompleted: onIPADownloaded
         )
+        let port = try await ensureLoopbackListenerRunning(item)
+        await beginOrRefreshBackgroundKeepAlive()
 
         let payload = LocalManifestPayload(
             bundleId: record.bundleID,
-            version: record.version,
+            version: record.buildVersion,
             title: record.appName,
             port: port,
             token: token
@@ -129,11 +141,7 @@ final class LocalOTAInstaller: @unchecked Sendable {
 
     // MARK: - 本地回环监听器生命周期
 
-    private func ensureLoopbackListenerRunning(
-        token: String,
-        ipaFileURL: URL,
-        onCompleted: @escaping @Sendable () -> Void
-    ) async throws -> UInt16 {
+    private func ensureLoopbackListenerRunning(_ item: HostedItem) async throws -> UInt16 {
         try await withCheckedThrowingContinuation { continuation in
             serverQueue.async { [weak self] in
                 guard let self else {
@@ -141,14 +149,8 @@ final class LocalOTAInstaller: @unchecked Sendable {
                     return
                 }
 
-                self.purgeStaleItemsLocked()
-                self.hostedItems[token] = HostedItem(
-                    token: token,
-                    fileURL: ipaFileURL,
-                    createdAt: Date(),
-                    onCompleted: onCompleted
-                )
-                self.scheduleIdleShutdownLocked(after: Self.idleTimeoutSeconds)
+                self.hostedItems[item.token] = item
+                self.scheduleExpiryLocked()
 
                 if let existingListener = self.listener,
                    case .ready = existingListener.state,
@@ -181,8 +183,7 @@ final class LocalOTAInstaller: @unchecked Sendable {
                                 continuation.resume(returning: assignedPort)
                             } else {
                                 resumed = true
-                                newListener?.cancel()
-                                self.listener = nil
+                                self.stopServerLocked()
                                 continuation.resume(throwing: LocalOTAInstallError.listenerStartFailed("未能分配有效本地回环端口"))
                             }
                         case .failed(let error):
@@ -196,6 +197,7 @@ final class LocalOTAInstaller: @unchecked Sendable {
                         case .cancelled:
                             if !resumed {
                                 resumed = true
+                                self.hostedItems.removeValue(forKey: item.token)?.onSessionEnded?()
                                 continuation.resume(throwing: LocalOTAInstallError.listenerStartFailed("监听器已取消"))
                             }
                         default:
@@ -210,26 +212,29 @@ final class LocalOTAInstaller: @unchecked Sendable {
                     self.listener = newListener
                     newListener.start(queue: self.serverQueue)
                 } catch {
+                    self.stopServerLocked()
                     continuation.resume(throwing: LocalOTAInstallError.listenerStartFailed(error.localizedDescription))
                 }
             }
         }
     }
 
-    private func purgeStaleItemsLocked() {
-        let now = Date()
-        hostedItems = hostedItems.filter { _, item in
-            now.timeIntervalSince(item.createdAt) < Self.idleTimeoutSeconds
-        }
-    }
-
-    private func scheduleIdleShutdownLocked(after seconds: TimeInterval) {
+    private func scheduleExpiryLocked() {
         idleShutdownWorkItem?.cancel()
+        guard let deadline = hostedItems.values.map(\.expiresAt).min() else {
+            stopServerLocked()
+            return
+        }
         let work = DispatchWorkItem { [weak self] in
-            self?.stopServerLocked()
+            guard let self else { return }
+            let now = DispatchTime.now()
+            for (token, item) in self.hostedItems where item.expiresAt <= now {
+                self.hostedItems.removeValue(forKey: token)?.onSessionEnded?()
+            }
+            self.scheduleExpiryLocked()
         }
         idleShutdownWorkItem = work
-        serverQueue.asyncAfter(deadline: .now() + seconds, execute: work)
+        serverQueue.asyncAfter(deadline: deadline, execute: work)
     }
 
     private func stopServerLocked() {
@@ -238,8 +243,8 @@ final class LocalOTAInstaller: @unchecked Sendable {
         listener?.cancel()
         listener = nil
         listeningPort = nil
+        for item in hostedItems.values { item.onSessionEnded?() }
         hostedItems.removeAll()
-        completedTokens.removeAll()
         endBackgroundKeepAlive()
     }
 
@@ -370,8 +375,7 @@ final class LocalOTAInstaller: @unchecked Sendable {
             return
         }
 
-        // 有活跃下载请求时顺延空闲关闭计时器
-        scheduleIdleShutdownLocked(after: Self.idleTimeoutSeconds)
+        item.expiresAt = .now() + Self.idleTimeoutSeconds
 
         var rangeHeaderValue: String?
         for line in lines.dropFirst() {
@@ -475,9 +479,6 @@ final class LocalOTAInstaller: @unchecked Sendable {
             return
         }
 
-        let endOffset = startOffset + byteCount - 1
-        let coversTail = Self.doesRangeCoverFileTail(start: startOffset, end: endOffset, totalSize: totalSize)
-
         connection.send(content: headerData, isComplete: false, completion: .contentProcessed { [weak self] error in
             guard let self else {
                 try? fileHandle.close()
@@ -493,7 +494,8 @@ final class LocalOTAInstaller: @unchecked Sendable {
                 fileHandle: fileHandle,
                 remaining: byteCount,
                 item: item,
-                coversTail: coversTail,
+                range: startOffset..<(startOffset + byteCount),
+                totalSize: totalSize,
                 on: connection
             )
         })
@@ -503,15 +505,22 @@ final class LocalOTAInstaller: @unchecked Sendable {
         fileHandle: FileHandle,
         remaining: Int64,
         item: HostedItem,
-        coversTail: Bool,
+        range: Range<Int64>,
+        totalSize: Int64,
         on connection: NWConnection
     ) {
+        guard hostedItems[item.token] === item else {
+            try? fileHandle.close()
+            connection.cancel()
+            return
+        }
+        item.expiresAt = .now() + Self.idleTimeoutSeconds
         if remaining <= 0 {
             try? fileHandle.close()
             connection.send(content: nil, isComplete: true, completion: .contentProcessed { [weak self] error in
                 connection.cancel()
-                guard let self, error == nil, coversTail else { return }
-                self.markItemDownloadCompletedLocked(item)
+                guard let self, error == nil, self.hostedItems[item.token] === item else { return }
+                self.recordTransferLocked(item, range: range, totalSize: totalSize)
             })
             return
         }
@@ -548,22 +557,27 @@ final class LocalOTAInstaller: @unchecked Sendable {
                 fileHandle: fileHandle,
                 remaining: nextRemaining,
                 item: item,
-                coversTail: coversTail,
+                range: range,
+                totalSize: totalSize,
                 on: connection
             )
         })
     }
 
-    private func markItemDownloadCompletedLocked(_ item: HostedItem) {
-        guard !completedTokens.contains(item.token) else { return }
-        completedTokens.insert(item.token)
-
-        // 保留短暂宽限期以兼容系统安装器收尾请求，随后若无新任务则自动回收本地端口与后台保活
-        if hostedItems.keys.allSatisfy({ completedTokens.contains($0) }) {
-            scheduleIdleShutdownLocked(after: Self.postCompleteGraceSeconds)
+    private func recordTransferLocked(_ item: HostedItem, range: Range<Int64>, totalSize: Int64) {
+        // 安装器可能先读取 ZIP 尾部。只统计已成功发完的响应，并合并乱序和重复请求。
+        if let completed = item.onCompleted {
+            item.sentRanges.insert(contentsOf: range)
+            guard item.sentRanges.ranges.first == 0..<totalSize else { return }
+            item.onCompleted = nil
+            completed()
         }
 
-        item.onCompleted()
+        // 自更新的临时包留到整个会话过期，允许系统重新请求。
+        if item.onSessionEnded == nil {
+            item.expiresAt = .now() + Self.postCompleteGraceSeconds
+            scheduleExpiryLocked()
+        }
     }
 
     private func sendSimpleResponse(status: String, body: String, on connection: NWConnection) {
@@ -635,13 +649,4 @@ final class LocalOTAInstaller: @unchecked Sendable {
         return .partial(start: start, end: clampedEnd, total: totalSize)
     }
 
-    /// 排除 itunesstored 开始前的 bytes=0-1 嗅探，仅当传输覆盖文件尾部有效字节时判定为包体拉取完成
-    private static func doesRangeCoverFileTail(start: Int64, end: Int64, totalSize: Int64) -> Bool {
-        guard totalSize > 0, end >= totalSize - 1 else {
-            return false
-        }
-        let transferred = end - start + 1
-        let minTailBytes = min(totalSize, 4096)
-        return transferred >= minTailBytes
-    }
 }

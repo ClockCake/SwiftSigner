@@ -19,9 +19,7 @@ struct AppUpdateSheet: View {
                     ScrollView {
                         VStack(spacing: 16) {
                             headerCard(release)
-                            if !release.notes.isEmpty {
-                                releaseNotesCard(release.notes)
-                            }
+                            releaseNotesCard(release)
                             signingContextCard
                             actionCard(release)
                         }
@@ -96,16 +94,19 @@ struct AppUpdateSheet: View {
 
     // MARK: - 更新说明
 
-    private func releaseNotesCard(_ notes: String) -> some View {
+    private func releaseNotesCard(_ release: AppReleaseInfo) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("更新内容", systemImage: "text.alignleft")
                 .font(.subheadline.bold())
-            Text(notes)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+            if release.notes.isEmpty {
+                Link("前往 GitHub 发布页查看更新说明", destination: release.htmlURL)
+                    .font(.footnote)
+            } else {
+                ReleaseNotesView(markdown: release.notes, baseURL: release.htmlURL)
+                    .equatable()
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
     }
@@ -129,7 +130,7 @@ struct AppUpdateSheet: View {
             LabeledContent("目标 Bundle ID", value: updater.currentBundleID)
                 .font(.caption.monospacedDigit())
 
-            Text("将自动从 GitHub Release 下载新母包，使用当前证书并保持相同 Bundle ID 重签覆盖安装；证书、配对凭证及收藏数据全部保留。")
+            Text("翎签会用当前证书重签更新包，保留原来的 Bundle ID。请使用与已安装版本匹配的签名团队和描述文件。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -157,35 +158,24 @@ struct AppUpdateSheet: View {
             case .launchingInstaller:
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("第 3/3 步 · 正在启动本机回环并拉起系统安装弹窗…")
+                    Text("第 3/3 步 · 正在向系统请求安装…")
                         .font(.caption.weight(.medium))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            case .promptTriggered:
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("已拉起系统安装弹窗", systemImage: "checkmark.circle.fill")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(.green)
-                    Text("请点击系统弹窗中的「安装」，几秒后将原地覆盖升级到 v\(release.version)。升级期间请勿强制划掉本应用。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            case .awaitingDownload(let build):
+                installationStatus(
+                    title: "等待系统读取 v\(release.version)（Build \(build)）",
+                    detail: "请在系统提示中点「安装」，保持翎签运行，等待安装包传输完成。",
+                    icon: "hourglass"
+                )
 
-                Button {
-                    updater.reopenSystemInstallPrompt()
-                } label: {
-                    Label("再次拉起安装弹窗", systemImage: "arrow.down.circle.fill")
-                        .font(.callout.bold())
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(
-                            Capsule().fill(LinearGradient(colors: [.blue, .cyan], startPoint: .leading, endPoint: .trailing))
-                        )
-                }
-                .buttonStyle(.plain)
+            case .transferred(let build):
+                installationStatus(
+                    title: "已向系统传送 v\(release.version)（Build \(build)）",
+                    detail: "请返回主屏幕等待安装。图标恢复可用后，重新打开翎签，在「设置」中查看实际版本。若仍是旧版，可重新发起更新。",
+                    icon: "arrow.up.doc.fill"
+                )
 
             case .failed(let message):
                 Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -213,6 +203,22 @@ struct AppUpdateSheet: View {
         }
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
+    }
+
+    private func installationStatus(title: String, detail: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.bold())
+                .foregroundStyle(.blue)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("重新发起更新") {
+                updater.startSelfUpdate(using: store)
+            }
+            .font(.caption.bold())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var primaryUpdateButton: some View {

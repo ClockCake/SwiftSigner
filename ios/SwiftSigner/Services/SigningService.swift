@@ -40,6 +40,9 @@ struct SignJobOptions {
 enum SigningServiceError: LocalizedError {
     case certificateExpired
     case missingCredentialFiles
+    case incompatibleUpdateProfile
+    case unexpectedUpdateVersion(expected: String, actual: String)
+    case changedUpdateMetadata
 
     var errorDescription: String? {
         switch self {
@@ -47,6 +50,12 @@ enum SigningServiceError: LocalizedError {
             return "当前所选证书或描述文件已过期，请更换有效证书后再执行签名。"
         case .missingCredentialFiles:
             return "本地证书或描述文件缺失，请重新导入证书。"
+        case .incompatibleUpdateProfile:
+            return "当前证书的描述文件与已安装的翎签不匹配。请切换到原签名团队、App ID 前缀和包名匹配的证书。"
+        case .unexpectedUpdateVersion(let expected, let actual):
+            return "更新包版本不符。目标为 v\(expected)，下载的 IPA 为 v\(actual)，已停止安装。"
+        case .changedUpdateMetadata:
+            return "重签后的包名、版本号或构建号与更新目标不符，已停止安装。"
         }
     }
 }
@@ -61,6 +70,7 @@ final class SigningService {
         p12URL: URL,
         provisionURL: URL,
         outputDirectory: URL,
+        selfUpdateVersion: String? = nil,
         progressHandler: (@Sendable (SigningStage, Double) -> Void)? = nil
     ) async throws -> SignedIPARecord {
         guard options.certificate.status != .expired else {
@@ -100,7 +110,19 @@ final class SigningService {
 
             // 2. 预检原始 Info.plist 并计算生效配置
             progressHandler?(.customizing, 0.40)
-            let originalMeta = try packager.inspectAppBundle(at: appBundleURL)
+            let originalMeta = try packager.inspectAppBundle(at: appBundleURL, requireVersionInfo: selfUpdateVersion != nil)
+            var entitlementsPath: String?
+            if let selfUpdateVersion {
+                guard originalMeta.shortVersion == selfUpdateVersion else {
+                    throw SigningServiceError.unexpectedUpdateVersion(expected: selfUpdateVersion, actual: originalMeta.shortVersion)
+                }
+                guard let bundleID = options.customBundleID, !bundleID.isEmpty else {
+                    throw SigningServiceError.changedUpdateMetadata
+                }
+                entitlementsPath = try Self.prepareUpdateEntitlements(
+                    provisionURL: provisionURL, bundleID: bundleID, workDir: workDir
+                )
+            }
 
             let trimmedName = options.customAppName?.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedBundleID = options.customBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -138,11 +160,19 @@ final class SigningService {
                 removeWatchApp: options.removeWatchApp,
                 removeExtensions: options.removeExtensions,
                 enableFileSharing: options.enableFileSharing,
-                weakInject: true
+                weakInject: true,
+                entitlementsPath: entitlementsPath
             )
 
             // 重新读取签名后的 Info.plist，确保记录与 manifest.plist 完全对齐
-            let finalMeta = (try? packager.inspectAppBundle(at: appBundleURL)) ?? originalMeta
+            let finalMeta = try packager.inspectAppBundle(at: appBundleURL, requireVersionInfo: selfUpdateVersion != nil)
+            if let selfUpdateVersion {
+                guard finalMeta.bundleID == options.customBundleID,
+                      finalMeta.shortVersion == selfUpdateVersion,
+                      finalMeta.buildVersion == originalMeta.buildVersion else {
+                    throw SigningServiceError.changedUpdateMetadata
+                }
+            }
             let resolvedAppName = effectiveName ?? finalMeta.appName
             let resolvedBundleID = effectiveBundleID ?? finalMeta.bundleID
             let resolvedVersion = effectiveVersion ?? finalMeta.shortVersion
@@ -166,6 +196,7 @@ final class SigningService {
                 appName: resolvedAppName,
                 bundleID: resolvedBundleID,
                 version: resolvedVersion,
+                buildVersion: finalMeta.buildVersion,
                 ipaFileName: outputFileName,
                 fileSize: fileSize,
                 certificateName: options.certificate.name,
@@ -173,6 +204,48 @@ final class SigningService {
                 sourceImportedID: options.sourceImportedID
             )
         }.value
+    }
+
+    /// 与 Web 首装保持一致，通配符描述文件要展开成当前应用的具体 App ID。
+    private static func prepareUpdateEntitlements(provisionURL: URL, bundleID: String, workDir: URL) throws -> String? {
+        let profile = try ProvisionParser.parse(data: Data(contentsOf: provisionURL))
+        if let embedded = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
+            let installed = try ProvisionParser.parse(data: Data(contentsOf: embedded))
+            guard installed.teamID == profile.teamID, installed.appIDPrefix == profile.appIDPrefix else {
+                throw SigningServiceError.incompatibleUpdateProfile
+            }
+        }
+        let appID = "\(profile.appIDPrefix).\(bundleID)"
+        if !profile.isWildcard {
+            guard profile.applicationIdentifier == appID else {
+                throw SigningServiceError.incompatibleUpdateProfile
+            }
+            return nil
+        }
+        guard !profile.appIDPrefix.isEmpty, profile.entitlements["application-identifier"] != nil,
+              appID.hasPrefix(profile.applicationIdentifier.dropLast()) else {
+            throw SigningServiceError.incompatibleUpdateProfile
+        }
+        var entitlements = profile.entitlements
+        entitlements["application-identifier"] = appID
+        if let groups = entitlements["keychain-access-groups"] as? [String] {
+            var resolved: [String] = []
+            for group in groups {
+                let identifier: String
+                if group.hasSuffix("*") {
+                    guard appID.hasPrefix(group.dropLast()) else { continue }
+                    identifier = appID
+                } else {
+                    identifier = group
+                }
+                if !resolved.contains(identifier) { resolved.append(identifier) }
+            }
+            entitlements["keychain-access-groups"] = resolved
+        }
+        let url = workDir.appendingPathComponent("update-entitlements.plist")
+        let data = try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0)
+        try data.write(to: url)
+        return url.path
     }
 
     /// 同步更新 Info.plist 中的 CFBundleShortVersionString

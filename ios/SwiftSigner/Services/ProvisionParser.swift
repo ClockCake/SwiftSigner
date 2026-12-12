@@ -7,6 +7,7 @@ struct ProvisionInfo {
     let teamID: String
     let appIDName: String
     let applicationIdentifier: String
+    let appIDPrefix: String
     let uuid: String
     let creationDate: Date
     let expirationDate: Date
@@ -84,6 +85,8 @@ final class ProvisionParser {
         let devices = dict["ProvisionedDevices"] as? [String] ?? []
         let entitlements = dict["Entitlements"] as? [String: Any] ?? [:]
         let applicationIdentifier = entitlements["application-identifier"] as? String ?? "*"
+        let appIDPrefix = applicationIdentifier.firstIndex(of: ".").map { String(applicationIdentifier[..<$0]) }
+            ?? (dict["ApplicationIdentifierPrefix"] as? [String])?.first ?? teamID
 
         return ProvisionInfo(
             name: name,
@@ -91,6 +94,7 @@ final class ProvisionParser {
             teamID: teamID,
             appIDName: appIDName,
             applicationIdentifier: applicationIdentifier,
+            appIDPrefix: appIDPrefix,
             uuid: uuid,
             creationDate: creationDate,
             expirationDate: expirationDate,
