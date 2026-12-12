@@ -257,7 +257,7 @@
         ? '描述文件缺少 VPN 权限（packet-tunnel-provider）。'
         : '显式 App ID 无法同时覆盖 VPN 扩展。';
       signingScope.dataset.state = 'limited';
-      signingScope.textContent = `${reason}${condition}只签署主应用，虚拟定位不可用。`;
+      signingScope.textContent = `${reason}${condition}仅签署主应用，不含内置 VPN。翎签 v1.4.2 起可通过已安装的 LocalDevVPN 使用虚拟定位。`;
     }
   }
 
@@ -513,8 +513,8 @@
       const version = payload.appVersion ? ` v${payload.appVersion}` : '';
       resHeadTitle.textContent = `翎签${version} 重签完成`;
       resSigningScope.textContent = payload.includesVPN
-        ? '已签署主应用和内置 VPN 扩展。'
-        : '仅签署了主应用，虚拟定位不可用。';
+        ? '已签署主应用和内置 VPN 扩展。使用内置 VPN 无需安装 LocalDevVPN。'
+        : '仅签署了主应用，未包含内置 VPN。如需使用虚拟定位，请先开启 LocalDevVPN，再回到翎签检测连接（需翎签 v1.4.2 或更高版本）。';
       resTeamName.textContent = payload.certInfo?.teamName || '-';
       resRemainDays.textContent =
         typeof payload.certInfo?.remainingDays === 'number'
