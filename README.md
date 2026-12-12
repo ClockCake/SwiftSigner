@@ -33,7 +33,7 @@
   - Web 端对上传的 `.p12` 与 `.mobileprovision` 在重签结束瞬间立即从磁盘物理抹除；临时签名产物 15 分钟自动销毁。
 - **全功能端侧 IPA 重签名**：内置裁剪适配 iOS 沙盒的 `zhlynn/zsign`（C++17）与多架构静态 `OpenSSL 3.6.5`（含 `legacy` 算法支持），配合 `ZIPFoundation` 流式解包打包，支持修改应用名称、Bundle ID、版本号、清理 `Watch` / `PlugIns` 扩展组件及注入 `.dylib` 动态库。
 - **免上传本机回环极速安装**：App 内重签完成的 IPA 无需上传服务器，直接由内置 `Network.framework` 回环服务在手机本地 `127.0.0.1` 流式分发，服务端仅动态返回不到 `1 KB` 的标准 `manifest.plist` 清单即可秒级拉起系统桌面安装，零服务器带宽与磁盘消耗，也无需配置任何中转密钥。
-- **虚拟定位**仅使用翎签内置的本机 VPN。iOS 27+ 可在本机配对，iOS 18~26 可导入 iloader 配对文件。翎签通过 [idevice](https://github.com/jkcoxson/idevice)（MIT）连接系统 RemotePairing 开发者服务，自动下载并挂载开发者镜像（26.4+ 走 Cryptex）。支持地图点选、地点搜索、经纬度输入（WGS-84、GCJ-02、BD-09 自动换算）、收藏与最近、一键还原真实 GPS。设备重启后需重新应用。
+- **虚拟定位**支持翎签内置 VPN 和外部 LocalDevVPN。iOS 27+ 可在本机配对，iOS 18~26 可导入 iloader 配对文件。翎签通过 [idevice](https://github.com/jkcoxson/idevice)（MIT）连接系统 RemotePairing 开发者服务，自动下载并挂载开发者镜像（26.4+ 走 Cryptex）。支持地图点选、地点搜索、经纬度输入（WGS-84、GCJ-02、BD-09 自动换算）、收藏与最近、一键还原真实 GPS。设备重启后需重新应用。
 - **App 内自动检查与一键原地覆盖更新**：启动或回到前台自动检查公开 GitHub Releases 最新版本，发现新版本后弹窗提醒并在「设置」显示红点；点击「立即原地更新」自动下载最新母包、使用本地当前证书并保持相同 Bundle ID 端侧重签，再通过本机回环拉起系统覆盖安装，无需卸载、零数据丢失。
 
 ---
@@ -129,18 +129,22 @@ bash package-ipa.sh
 cp SwiftSigner-unsigned.ipa ../web/assets/mother.ipa
 ```
 
-#### 启用内置 VPN 和虚拟定位
+#### 选择虚拟定位连接方式
 
 网页只需上传 **一份 P12 证书和一份描述文件**。选择描述文件后，页面会预览签署范围。服务端根据文件中的授权自动决定是否加入内置 VPN，并在签名完成后返回实际签署结果。
 
 - **主应用和内置 VPN** 需要通配符描述文件同时覆盖主包和扩展，且 `com.apple.developer.networking.networkextension` 数组中包含 `packet-tunnel-provider`。例如 `前缀.com.example.*` 可以覆盖主包 `com.example.signer` 和扩展 `com.example.signer.PlumeTunnel`。主包名取自服务端的 `DEFAULT_BUNDLE_ID`，必须在授权范围内。
-- **仅签署主应用** 适用于缺少上述权限的描述文件和只授权单个包名的显式 App ID。IPA 签名功能仍可用，虚拟定位不可用。仅有 Personal VPN 权限也属于这种情况。
+- **仅签署主应用** 适用于缺少上述权限的描述文件和只授权单个包名的显式 App ID。仅有 Personal VPN 权限也属于这种情况。此时新版翎签会默认使用外部 LocalDevVPN，无需给翎签添加 VPN 权限。
+
+**使用 LocalDevVPN** 需要手机上已安装该应用。打开翎签「定位 → 连接与配对」，允许本地网络访问并完成配对。如果同时安装了内置扩展，先选择「LocalDevVPN」。再连接 Wi-Fi，在 LocalDevVPN 中手动开启 VPN，返回翎签检测设备与镜像。回环地址默认为 `10.7.0.1`，端口自动发现，可在「高级设置」修改。翎签会记住选择，切换方式前请先还原真实定位。
+
+**使用内置 VPN**
 
 应用和 `PlumeTunnel` 扩展由同一个 XcodeGen 工程、同一个版本标签构建。发布的 `SwiftSigner-unsigned.ipa` 在 `Payload/` 旁暂存 `PlumeTunnel.zip`。签入 VPN 时，服务端把扩展装入 `PlugIns/PlumeTunnel.appex`，用各自的具体 App ID 和权限分别签名，在两个包内嵌入同一份 Apple 签发的原始描述文件。
 
 1. 在开发者后台确认 App ID 的 Network Extensions 能力，并以实际签发的描述文件权限为准。[修改 App ID 能力](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/) 会使关联的描述文件失效，需要[重新生成](https://developer.apple.com/help/account/provisioning-profiles/edit-download-or-delete-profiles/)。通配符方案是否可用取决于 Apple 的授权及设备安装结果。
 2. 部署新版 Web 镜像和支持单份描述文件自更新的母包。上传 P12 和授权该证书及目标设备的通配符描述文件，确认签署结果包含内置 VPN，再从网页安装。从旧版升级请用原团队、原包名覆盖安装以保留配对凭证。App 内更新仅为已安装的扩展续签。
-3. 打开「定位 → 连接与配对」，允许本地网络访问并完成配对。点「连接内置 VPN 并检测」，首次按系统提示允许添加 VPN 配置。启用时可能会断开其他 VPN。系统 VPN 状态、设备握手和开发者镜像分开显示。握手成功后，首次应用定位时会按需挂载镜像。
+3. 打开「定位 → 连接与配对」，选择「内置 VPN」，允许本地网络访问并完成配对。点「连接内置 VPN 并检测」，首次按系统提示允许添加 VPN 配置。启用时可能会断开其他 VPN。系统 VPN 状态、设备握手和开发者镜像分开显示。握手成功后，首次应用定位时会按需挂载镜像。
 4. 在该页关闭开关可断开内置 VPN。建议先还原真实 GPS。可在「高级设置」移除翎签自己的 VPN 配置，设备配对文件会保留。
 
 已安装扩展时，自更新会复用当前证书的通配符描述文件。使用显式 App ID 时，继续读取已安装扩展的描述文件。无法保留扩展时更新会停止并说明原因。v1.4 的旧更新器仅支持两份显式描述文件。

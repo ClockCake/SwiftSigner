@@ -11,6 +11,8 @@ struct LocationSetupSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage(LocationSimulationService.mapCorrectionKey) private var mapGCJCorrection = true
+    @AppStorage(LocationSimulationService.targetHostKey) private var targetHost = ""
+    @AppStorage(LocationSimulationService.manualPortKey) private var manualPort = ""
 
     @State private var showFileImporter = false
     @State private var showRemoveConfirm = false
@@ -23,11 +25,12 @@ struct LocationSetupSheet: View {
     }
 
     private var canCheckConnection: Bool {
-        vpn.isInstalled && !service.isBusy && !pairing.phase.isRunning && service.hasPairingFile
+        !service.isBusy && !pairing.phase.isRunning && service.hasPairingFile
     }
 
     private var checkButtonTitle: String {
         if service.isBusy { return "处理中…" }
+        if service.connectionMode == .localDevVPN { return "通过 LocalDevVPN 检测设备与镜像" }
         return vpn.isConnected ? "检测设备握手与镜像" : "连接内置 VPN 并检测"
     }
 
@@ -54,6 +57,7 @@ struct LocationSetupSheet: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
+                .scrollDismissesKeyboard(.immediately)
             }
             .navigationTitle("连接与配对")
             .navigationBarTitleDisplayMode(.inline)
@@ -194,6 +198,24 @@ struct LocationSetupSheet: View {
     @ViewBuilder
     private var vpnControls: some View {
         if vpn.isInstalled {
+            Picker("连接方式", selection: Binding(
+                get: { service.connectionMode },
+                set: { mode in Task { await service.setConnectionMode(mode) } }
+            )) {
+                Text("内置 VPN").tag(LocationConnectionMode.builtIn)
+                Text("LocalDevVPN").tag(LocationConnectionMode.localDevVPN)
+            }
+            .pickerStyle(.segmented)
+            .disabled(pairingChangesBlocked)
+
+            if service.simulatedCoordinate != nil && !service.simulationInterrupted {
+                Text("请先还原真实定位，再切换连接方式。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        if service.connectionMode == .builtIn {
             Toggle(isOn: Binding(
                 get: { vpn.isRunning },
                 set: { enabled in Task { await service.setBuiltInVPN(enabled) } }
@@ -210,18 +232,22 @@ struct LocationSetupSheet: View {
             Text("只连接本机开发者服务。检测或应用定位时会自动连接，可能会断开其他 VPN。首次连接请允许添加 VPN 配置。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if vpn.isRunning {
+                Text("切换到 LocalDevVPN 会断开翎签的内置 VPN。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         } else {
-            Label("当前安装包未包含内置 VPN", systemImage: "exclamationmark.triangle")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.orange)
-            Text("请在翎签安装网页上传 P12 和一份带有 Packet Tunnel 权限的通配符描述文件，确认签署结果包含内置 VPN 后覆盖安装。缺少该权限或只授权主应用时，网页只签署主应用，无法使用虚拟定位。")
+            if !vpn.isInstalled {
+                Label("LocalDevVPN", systemImage: "network")
+                    .font(.subheadline.weight(.semibold))
+                Text("当前安装包未包含内置 VPN，仍可通过已安装的 LocalDevVPN 使用虚拟定位。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("请连接 Wi-Fi，在 LocalDevVPN 中手动开启 VPN，再回到翎签检测连接。使用期间请保持连接。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if let bundleID = Bundle.main.bundleIdentifier {
-                Text("扩展包名  \(bundleID).PlumeTunnel")
-                    .font(.caption2.monospaced())
-                    .textSelection(.enabled)
-            }
         }
     }
 
@@ -368,7 +394,9 @@ struct LocationSetupSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("配对成功：\(deviceName)")
                             .font(.subheadline.bold())
-                        Text("配对凭证已保存。连接内置 VPN 后即可检测设备握手。")
+                        Text(service.connectionMode == .localDevVPN
+                             ? "配对凭证已保存。请开启 LocalDevVPN，然后返回翎签检测连接。"
+                             : "配对凭证已保存。连接内置 VPN 后即可检测设备握手。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -451,7 +479,9 @@ struct LocationSetupSheet: View {
             Label("使用前提", systemImage: "checkmark.shield.fill")
                 .font(.subheadline.bold())
             stepLine(1, "设置 → 隐私与安全性 → 开启「开发者模式」。")
-            stepLine(2, "允许翎签访问本地网络，完成设备配对后连接内置 VPN。")
+            stepLine(2, service.connectionMode == .localDevVPN
+                     ? "允许翎签访问本地网络，完成设备配对后开启 LocalDevVPN。"
+                     : "允许翎签访问本地网络，完成设备配对后连接内置 VPN。")
             stepLine(3, "首次应用定位会自动下载并挂载开发者镜像（需联网验证签名）。")
             stepLine(4, "重启手机、关闭 App 或连接中断后，可重新应用定位。")
         }
@@ -473,7 +503,22 @@ struct LocationSetupSheet: View {
                     }
                 }
 
-                if vpn.hasConfiguration {
+                if service.connectionMode == .localDevVPN {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("LocalDevVPN 回环地址").font(.caption.weight(.semibold))
+                        TextField(PlumeTunnelSettings.peer, text: $targetHost)
+                            .keyboardType(.numbersAndPunctuation)
+                            .onChange(of: targetHost) { service.localDevEndpointChanged() }
+                        Text("RemotePairing 端口").font(.caption.weight(.semibold))
+                        TextField("留空自动发现", text: $manualPort)
+                            .keyboardType(.numberPad)
+                            .onChange(of: manualPort) { service.localDevEndpointChanged() }
+                    }
+                    .font(.callout.monospacedDigit())
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .disabled(pairingChangesBlocked)
+                } else if vpn.hasConfiguration {
                     Button("移除翎签 VPN 配置", role: .destructive) {
                         showRemoveVPNConfirm = true
                     }
