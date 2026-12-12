@@ -88,6 +88,11 @@ final class LocationKeepAlive: NSObject, CLLocationManagerDelegate {
 final class LocationSimulationService: ObservableObject {
     static let shared = LocationSimulationService()
 
+    enum ConnectionMode: String {
+        case localDevVPN
+        case direct
+    }
+
     enum StepState: Equatable {
         case idle
         case working
@@ -109,6 +114,13 @@ final class LocationSimulationService: ObservableObject {
     @Published var lastError: String?
     @Published var toastMessage: String?
     @Published private(set) var resolvedEndpoint: String?
+    @Published private(set) var connectionMode: ConnectionMode
+    @Published private(set) var discoveryState: StepState = .idle
+    @Published private(set) var discoveredEndpointsText: String?
+
+    var simulationInterrupted: Bool {
+        simulatedCoordinate != nil && heartbeat == nil && !isBusy
+    }
 
     @Published private(set) var recents: [SimulatedPlace] = []
     @Published private(set) var favorites: [SimulatedPlace] = []
@@ -141,6 +153,7 @@ final class LocationSimulationService: ObservableObject {
     // MARK: 私有
 
     private enum Keys {
+        static let connectionMode = "location.connectionMode"
         static let recents = "location.recents"
         static let favorites = "location.favorites"
         static let lastApplied = "location.lastApplied"
@@ -153,9 +166,24 @@ final class LocationSimulationService: ObservableObject {
     private var heartbeatInFlight = false
 
     private init() {
+        let savedMode = UserDefaults.standard.string(forKey: Keys.connectionMode)
+        connectionMode = savedMode.flatMap(ConnectionMode.init(rawValue:)) ?? .localDevVPN
         recents = Self.loadPlaces(Keys.recents)
         favorites = Self.loadPlaces(Keys.favorites)
         refreshPairingState()
+    }
+
+    func setConnectionMode(_ mode: ConnectionMode) {
+        guard mode != connectionMode, !isBusy, !OnDevicePairingManager.shared.phase.isRunning else { return }
+        connectionMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: Keys.connectionMode)
+        lastError = nil
+        toastMessage = nil
+        stopHeartbeat()
+        resetConnection()
+        if let coordinate = simulatedCoordinate {
+            reconnectSimulation(at: coordinate)
+        }
     }
 
     // MARK: - 配对文件
@@ -279,25 +307,35 @@ final class LocationSimulationService: ObservableObject {
     /// 仅检测连接与镜像状态（不修改定位）
     func checkConnection() async {
         guard !isBusy else { return }
+        guard !OnDevicePairingManager.shared.phase.isRunning else {
+            lastError = "请先完成或取消正在进行的配对，再检测本机连接"
+            return
+        }
         refreshPairingState()
-        guard hasPairingFile else {
+        guard hasPairingFile || connectionMode == .direct else {
             lastError = OnDevicePairingManager.isSupported ? "请先完成本机配对" : "请先导入设备配对文件"
             return
         }
+        // 直连检测每次都重新发现并握手，避免沿用之前的连接造成误判。
+        let checkedSession = connectionMode == .direct ? IdeviceDeviceSession() : session
         isBusy = true
         lastError = nil
+        toastMessage = nil
         defer {
+            if checkedSession !== session { queue.async { checkedSession.close() } }
             isBusy = false
             progressMessage = nil
         }
         do {
-            try await connectTunnelIfNeeded()
+            try await connectTunnelIfNeeded(checkedSession)
             progressMessage = "正在检查开发者镜像…"
+            imageState = .working
             let preferCryptex = DeveloperDiskImageManager.method == .cryptex
-            let mounted = try await run { [session] in try session.isDeveloperImageMounted(preferCryptex: preferCryptex) }
+            let mounted = try await run { try checkedSession.isDeveloperImageMounted(preferCryptex: preferCryptex) }
             imageState = mounted ? .ready : .failed("未挂载，应用定位时将自动挂载")
             toastMessage = mounted ? "连接正常，开发者镜像已挂载" : "连接正常，开发者镜像尚未挂载"
         } catch {
+            if imageState == .working { imageState = .failed(error.localizedDescription) }
             lastError = error.localizedDescription
         }
     }
@@ -342,7 +380,7 @@ final class LocationSimulationService: ObservableObject {
     // MARK: - 内部流程
 
     private func prepareChannel() async throws {
-        try await connectTunnelIfNeeded()
+        try await connectTunnelIfNeeded(session)
 
         progressMessage = "正在检查开发者镜像…"
         imageState = .working
@@ -368,9 +406,13 @@ final class LocationSimulationService: ObservableObject {
         try await run { [session] in try session.openLocationChannel() }
     }
 
-    private func connectTunnelIfNeeded() async throws {
-        if await runSafe({ [session] in session.isConnected }) {
+    private func connectTunnelIfNeeded(_ deviceSession: IdeviceDeviceSession) async throws {
+        if await runSafe({ deviceSession.isConnected }) {
             tunnelState = .ready
+            return
+        }
+        if connectionMode == .direct {
+            try await connectDirectly(deviceSession)
             return
         }
         progressMessage = "正在连接设备隧道…"
@@ -379,7 +421,7 @@ final class LocationSimulationService: ObservableObject {
         let manual = manualPort
         let pairingURL = LocationPairingStore.storedURL
         do {
-            let endpoint = try await run { [session] () throws -> String in
+            let endpoint = try await run { () throws -> String in
                 let port: UInt16
                 let source: String
                 if let manual {
@@ -390,7 +432,7 @@ final class LocationSimulationService: ObservableObject {
                     port = result.port
                     source = result.discovered ? "自动发现" : "默认"
                 }
-                try session.connect(pairingFileURL: pairingURL, host: host, port: port)
+                try deviceSession.connect(pairingFileURL: pairingURL, host: host, port: port)
                 return "\(host):\(port)（\(source)）"
             }
             resolvedEndpoint = endpoint
@@ -401,8 +443,50 @@ final class LocationSimulationService: ObservableObject {
         }
     }
 
+    private func connectDirectly(_ deviceSession: IdeviceDeviceSession) async throws {
+        discoveryState = .working
+        discoveredEndpointsText = nil
+        resolvedEndpoint = nil
+        tunnelState = .idle
+        imageState = .idle
+        progressMessage = "正在发现本机开发者服务…"
+        let endpoints: [LocalDeviceEndpoint]
+        do {
+            endpoints = try await LocalDeviceServiceDiscovery.discover()
+        } catch {
+            discoveryState = .failed(error.localizedDescription)
+            throw error
+        }
+        discoveredEndpointsText = endpoints.map(\.displayName).joined(separator: "、")
+        discoveryState = .ready
+        guard hasPairingFile else {
+            throw IdeviceBridgeError.plain("已发现本机服务，请先完成配对或导入本机配对文件再检测握手")
+        }
+
+        let pairingURL = LocationPairingStore.storedURL
+        tunnelState = .working
+        var failures: [String] = []
+        for endpoint in endpoints {
+            progressMessage = "正在与 \(endpoint.displayName) 握手…"
+            do {
+                try await run { try deviceSession.connect(pairingFileURL: pairingURL, endpoint: endpoint) }
+                resolvedEndpoint = endpoint.displayName
+                tunnelState = .ready
+                return
+            } catch {
+                failures.append("\(endpoint.displayName) · \(error.localizedDescription)")
+            }
+        }
+        let error = IdeviceBridgeError.plain("未能直连本机开发者服务", failures.joined(separator: "\n"))
+        tunnelState = .failed(error.localizedDescription)
+        throw error
+    }
+
     private func resetConnection() {
         queue.async { [session] in session.close() }
+        discoveryState = .idle
+        discoveredEndpointsText = nil
+        resolvedEndpoint = nil
         tunnelState = .idle
         imageState = .idle
     }
@@ -444,21 +528,35 @@ final class LocationSimulationService: ObservableObject {
     }
 
     private func heartbeatTick() async {
-        guard let coordinate = simulatedCoordinate, !isBusy, !heartbeatInFlight else { return }
+        guard heartbeat != nil, let coordinate = simulatedCoordinate, !isBusy, !heartbeatInFlight else { return }
+        let mode = connectionMode
         heartbeatInFlight = true
         defer { heartbeatInFlight = false }
         do {
             try await run { [session] in try session.setLocation(latitude: coordinate.latitude, longitude: coordinate.longitude) }
         } catch {
-            // 静默重连一次（如 VPN 闪断）
+            guard !isBusy, simulatedCoordinate != nil, connectionMode == mode else { return }
             resetConnection()
+            reconnectSimulation(at: coordinate)
+        }
+    }
+
+    /// 切换连接方式或心跳中断时，沿用当前坐标，不重复写入最近地点。
+    private func reconnectSimulation(at coordinate: CLLocationCoordinate2D) {
+        isBusy = true
+        Task {
+            defer {
+                isBusy = false
+                progressMessage = nil
+            }
             do {
                 try await prepareChannel()
                 try await run { [session] in try session.setLocation(latitude: coordinate.latitude, longitude: coordinate.longitude) }
-                progressMessage = nil
+                startHeartbeat()
+                lastError = nil
             } catch {
-                progressMessage = nil
-                tunnelState = .failed("连接已断开：\(error.localizedDescription)")
+                if connectionMode == .direct { stopHeartbeat() }
+                lastError = error.localizedDescription
             }
         }
     }

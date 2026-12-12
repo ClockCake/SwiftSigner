@@ -31,7 +31,7 @@ struct IdeviceBridgeError: LocalizedError {
 
 #if !targetEnvironment(simulator)
 
-/// 设备侧开发者服务会话（经本地回环 VPN 与本机 RemotePairing 服务建立 CoreDevice 隧道）
+/// 与已配对的 RemotePairing 服务建立 CoreDevice 会话。
 ///
 /// 注意：该类型不是线程安全的，所有方法都必须在同一个串行队列中调用。
 final class IdeviceDeviceSession: @unchecked Sendable {
@@ -52,15 +52,6 @@ final class IdeviceDeviceSession: @unchecked Sendable {
 
     /// 建立 RemotePairing 隧道 + RSD 握手
     func connect(pairingFileURL: URL, host: String, port: UInt16, hostname: String = "SwiftPlumeLocation") throws {
-        close()
-
-        var pairing: OpaquePointer?
-        if let err = pairingFileURL.path.withCString({ rp_pairing_file_read($0, &pairing) }) {
-            throw IdeviceBridgeError.consume(err, stage: "读取配对文件失败")
-        }
-        guard let pairing else { throw IdeviceBridgeError.plain("读取配对文件失败") }
-        defer { rp_pairing_file_free(pairing) }
-
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -69,30 +60,52 @@ final class IdeviceDeviceSession: @unchecked Sendable {
             throw IdeviceBridgeError.plain("目标地址无效", host)
         }
 
+        try withUnsafePointer(to: &addr) { ptr in
+            try ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                try openTunnel(pairingFileURL, address: address, hostname: hostname,
+                               failureStage: "建立设备隧道失败（请确认 LocalDevVPN 已开启并连接 Wi-Fi）")
+            }
+        }
+    }
+
+    func connect(pairingFileURL: URL, endpoint: LocalDeviceEndpoint) throws {
+        guard endpoint.isLocal else {
+            throw IdeviceBridgeError.plain("本机网络地址已变化，请重新检测")
+        }
+        var storage = sockaddr_storage()
+        _ = withUnsafeMutableBytes(of: &storage) { endpoint.address.copyBytes(to: $0) }
+        try withUnsafePointer(to: &storage) { ptr in
+            try ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                try openTunnel(pairingFileURL, address: address, hostname: "SwiftPlumeLocation",
+                               failureStage: "本机开发者服务握手失败")
+            }
+        }
+    }
+
+    private func openTunnel(_ pairingFileURL: URL, address: UnsafePointer<sockaddr>,
+                            hostname: String, failureStage: String) throws {
+        close()
+        var pairing: OpaquePointer?
+        if let err = pairingFileURL.path.withCString({ rp_pairing_file_read($0, &pairing) }) {
+            throw IdeviceBridgeError.consume(err, stage: "读取配对文件失败")
+        }
+        guard let pairing else { throw IdeviceBridgeError.plain("读取配对文件失败") }
+        defer { rp_pairing_file_free(pairing) }
+
         var newAdapter: OpaquePointer?
         var newHandshake: OpaquePointer?
-        let err = hostname.withCString { namePtr in
-            withUnsafePointer(to: &addr) { addrPtr in
-                addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                    tunnel_create_rppairing(
-                        sa,
-                        socklen_t(MemoryLayout<sockaddr_in>.size),
-                        namePtr,
-                        pairing,
-                        nil,
-                        nil,
-                        &newAdapter,
-                        &newHandshake
-                    )
-                }
-            }
+        let err = hostname.withCString { name in
+            tunnel_create_rppairing(address, socklen_t(address.pointee.sa_len), name, pairing,
+                                    nil, nil, &newAdapter, &newHandshake)
         }
         if let err {
             if let newHandshake { rsd_handshake_free(newHandshake) }
             if let newAdapter { adapter_free(newAdapter) }
-            throw IdeviceBridgeError.consume(err, stage: "建立设备隧道失败（请确认 LocalDevVPN 已开启并连接 Wi-Fi）")
+            throw IdeviceBridgeError.consume(err, stage: failureStage)
         }
         guard let newAdapter, let newHandshake else {
+            if let newHandshake { rsd_handshake_free(newHandshake) }
+            if let newAdapter { adapter_free(newAdapter) }
             throw IdeviceBridgeError.plain("建立设备隧道失败", "未返回有效句柄")
         }
         adapter = newAdapter
@@ -309,6 +322,7 @@ final class IdeviceDeviceSession: @unchecked Sendable {
     var hasLocationChannel: Bool { false }
 
     func connect(pairingFileURL: URL, host: String, port: UInt16, hostname: String = "SwiftPlumeLocation") throws { throw Self.unsupported }
+    func connect(pairingFileURL: URL, endpoint: LocalDeviceEndpoint) throws { throw Self.unsupported }
     func close() {}
     func isDeveloperImageMounted(preferCryptex: Bool) throws -> Bool { throw Self.unsupported }
     func installCryptexImage(directory: URL) throws { throw Self.unsupported }

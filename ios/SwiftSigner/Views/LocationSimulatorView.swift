@@ -220,6 +220,8 @@ struct LocationSimulatorView: View {
     }
 
     private var connectionDotColor: Color {
+        if service.simulationInterrupted { return .red }
+        if case .failed = service.discoveryState { return .red }
         if !service.hasPairingFile { return .orange }
         if case .failed = service.tunnelState { return .red }
         if case .failed = service.imageState { return .red }
@@ -269,8 +271,8 @@ struct LocationSimulatorView: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Circle().fill(Color.green).frame(width: 7, height: 7)
-                    Text("模拟中：\(service.simulatedName ?? LocationSimulationService.format(active))")
+                    Circle().fill(service.simulationInterrupted ? Color.orange : Color.green).frame(width: 7, height: 7)
+                    Text("\(service.simulationInterrupted ? "连接中断" : "模拟中")：\(service.simulatedName ?? LocationSimulationService.format(active))")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

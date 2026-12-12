@@ -21,6 +21,19 @@ struct LocationSetupSheet: View {
         return "iOS \(v.majorVersion).\(v.minorVersion)"
     }
 
+    private var canCheckConnection: Bool {
+        !service.isBusy && !pairing.phase.isRunning && (service.hasPairingFile || service.connectionMode == .direct)
+    }
+
+    private var checkButtonTitle: String {
+        if service.isBusy { return "处理中…" }
+        return service.connectionMode == .direct ? "检测本机直连" : "检测设备隧道与镜像"
+    }
+
+    private var pairingChangesBlocked: Bool {
+        service.isBusy || pairing.phase.isRunning || (service.simulatedCoordinate != nil && !service.simulationInterrupted)
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -55,17 +68,21 @@ struct LocationSetupSheet: View {
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {
+                    guard !pairingChangesBlocked else { return }
                     service.importPairingFile(from: url)
                 } else if case .failure(let error) = result {
                     service.lastError = error.localizedDescription
                 }
             }
             .confirmationDialog("确认删除已保存的配对凭证吗？", isPresented: $showRemoveConfirm, titleVisibility: .visible) {
-                Button("删除", role: .destructive) { service.removePairingFile() }
+                Button("删除", role: .destructive) {
+                    guard !pairingChangesBlocked else { return }
+                    service.removePairingFile()
+                }
                 Button("取消", role: .cancel) {}
             }
             .onAppear {
-                service.refreshPairingState()
+                if !pairingChangesBlocked { service.refreshPairingState() }
             }
             .onDisappear {
                 pairing.resetIfFinished()
@@ -90,6 +107,29 @@ struct LocationSetupSheet: View {
                     .clipShape(Capsule())
             }
 
+            Picker("连接方式", selection: Binding(
+                get: { service.connectionMode },
+                set: { service.setConnectionMode($0) }
+            )) {
+                Text("LocalDevVPN").tag(LocationSimulationService.ConnectionMode.localDevVPN)
+                Text("直连").tag(LocationSimulationService.ConnectionMode.direct)
+            }
+            .pickerStyle(.segmented)
+            .disabled(service.isBusy || pairing.phase.isRunning)
+
+            if service.simulationInterrupted {
+                Text("定位连接已中断。请重新应用定位或还原 GPS。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+            if service.connectionMode == .direct {
+                Text(service.hasPairingFile
+                     ? "请关闭 LocalDevVPN，再检测本机开发者服务。"
+                     : "关闭 LocalDevVPN 后可先发现本机服务，完成配对后再检测握手。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             VStack(spacing: 8) {
                 statusRow(
                     title: "配对凭证",
@@ -97,8 +137,16 @@ struct LocationSetupSheet: View {
                     state: service.hasPairingFile ? .ready : .failed("未配对"),
                     readyText: "已就绪"
                 )
+                if service.connectionMode == .direct {
+                    statusRow(
+                        title: "本机服务发现",
+                        icon: "magnifyingglass",
+                        state: service.discoveryState,
+                        readyText: service.discoveredEndpointsText ?? "已发现"
+                    )
+                }
                 statusRow(
-                    title: "设备隧道",
+                    title: service.connectionMode == .direct ? "设备握手" : "设备隧道",
                     icon: "point.3.connected.trianglepath.dotted",
                     state: service.tunnelState,
                     readyText: service.resolvedEndpoint ?? "已连接"
@@ -111,11 +159,13 @@ struct LocationSetupSheet: View {
                 )
                 HStack(spacing: 10) {
                     Image(systemName: "location.fill")
-                        .foregroundStyle(service.simulatedCoordinate == nil ? Color.secondary : Color.green)
+                        .foregroundStyle(service.simulatedCoordinate == nil ? Color.secondary : service.simulationInterrupted ? .orange : .green)
                         .frame(width: 22)
                     Text("当前模拟").font(.caption.weight(.medium))
                     Spacer()
-                    if let name = service.simulatedName, service.simulatedCoordinate != nil {
+                    if service.simulationInterrupted {
+                        Text("连接中断").font(.caption2).foregroundStyle(.orange)
+                    } else if let name = service.simulatedName, service.simulatedCoordinate != nil {
                         Text(name)
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.green)
@@ -135,18 +185,27 @@ struct LocationSetupSheet: View {
                 }
             }
 
+            if let error = service.lastError,
+               ![service.discoveryState, service.tunnelState, service.imageState].contains(.failed(error)) {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
             Button {
                 Task { await service.checkConnection() }
             } label: {
-                Label(service.isBusy ? "检测中…" : "检测设备隧道与镜像", systemImage: "bolt.horizontal.circle")
+                Label(checkButtonTitle, systemImage: "bolt.horizontal.circle")
                     .font(.caption.bold())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
                     .liquidGlassCapsule(interactive: true)
             }
             .buttonStyle(.plain)
-            .disabled(service.isBusy || !service.hasPairingFile)
-            .opacity(service.isBusy || !service.hasPairingFile ? 0.5 : 1)
+            .disabled(!canCheckConnection)
+            .opacity(canCheckConnection ? 1 : 0.5)
         }
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
@@ -192,6 +251,7 @@ struct LocationSetupSheet: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .disabled(pairingChangesBlocked)
 
             case .waitingForSettings(let hostName):
                 HStack(spacing: 10) {
@@ -294,7 +354,9 @@ struct LocationSetupSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("配对成功：\(deviceName)")
                             .font(.subheadline.bold())
-                        Text("配对凭证已自动保存。确认开启 LocalDevVPN 后，返回地图即可开始虚拟定位。")
+                        Text(service.connectionMode == .direct
+                             ? "配对凭证已保存。点「检测本机直连」检查设备握手。"
+                             : "配对凭证已保存。开启 LocalDevVPN 后，返回地图即可开始虚拟定位。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -317,6 +379,7 @@ struct LocationSetupSheet: View {
                         .liquidGlassCapsule(interactive: true, tint: .blue)
                 }
                 .buttonStyle(.plain)
+                .disabled(pairingChangesBlocked)
             }
         }
         .padding(18)
@@ -359,6 +422,7 @@ struct LocationSetupSheet: View {
                     )
             }
             .buttonStyle(.plain)
+            .disabled(pairingChangesBlocked)
 
             Text("提示：升级至 iOS 27 及以上系统后，将自动启用免电脑「本机直接配对」。")
                 .font(.caption2)
@@ -375,9 +439,13 @@ struct LocationSetupSheet: View {
             Label("使用前提", systemImage: "checkmark.shield.fill")
                 .font(.subheadline.bold())
             stepLine(1, "设置 → 隐私与安全性 → 开启「开发者模式」。")
-            stepLine(2, "开启 LocalDevVPN 并保持手机连接 Wi-Fi。")
+            if service.connectionMode == .direct {
+                stepLine(2, "在「设置 → 隐私与安全性 → 本地网络」中允许翎签访问本地网络。")
+            } else {
+                stepLine(2, "开启 LocalDevVPN 并保持手机连接 Wi-Fi。")
+            }
             stepLine(3, "首次应用定位会自动下载并挂载开发者镜像（需联网验证签名）。")
-            stepLine(4, "重启手机、App 被关闭或 VPN 断开后，重新点一次「应用定位」即可恢复。")
+            stepLine(4, "重启手机、关闭 App 或连接中断后，可重新应用定位。")
         }
         .padding(18)
         .liquidGlassCard(cornerRadius: 22)
@@ -397,22 +465,24 @@ struct LocationSetupSheet: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("设备回环地址").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField(LocationSimulationService.defaultHost, text: $targetHost)
-                        .keyboardType(.numbersAndPunctuation)
-                        .font(.caption.monospacedDigit())
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
-                }
+                if service.connectionMode == .localDevVPN {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("设备回环地址").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        TextField(LocationSimulationService.defaultHost, text: $targetHost)
+                            .keyboardType(.numbersAndPunctuation)
+                            .font(.caption.monospacedDigit())
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+                    }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("RemotePairing 端口（留空自动发现）").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    TextField("自动", text: $manualPort)
-                        .keyboardType(.numberPad)
-                        .font(.caption.monospacedDigit())
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("RemotePairing 端口（留空自动发现）").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        TextField("自动", text: $manualPort)
+                            .keyboardType(.numberPad)
+                            .font(.caption.monospacedDigit())
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+                    }
                 }
 
                 if OnDevicePairingManager.isSupported {
@@ -426,6 +496,7 @@ struct LocationSetupSheet: View {
                             .liquidGlassCapsule(interactive: true)
                     }
                     .buttonStyle(.plain)
+                    .disabled(pairingChangesBlocked)
                 }
 
                 HStack(spacing: 10) {
@@ -451,8 +522,8 @@ struct LocationSetupSheet: View {
                             .liquidGlassCapsule(interactive: true)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!service.hasPairingFile)
-                    .opacity(service.hasPairingFile ? 1 : 0.5)
+                    .disabled(!service.hasPairingFile || pairingChangesBlocked)
+                    .opacity(service.hasPairingFile && !pairingChangesBlocked ? 1 : 0.5)
                 }
 
                 Text("镜像模式：\(DeveloperDiskImageManager.method == .cryptex ? "Cryptex（iOS 26.4+）" : "个性化 DMG")")
@@ -475,7 +546,7 @@ struct LocationSetupSheet: View {
             Image(systemName: icon)
                 .foregroundStyle(stateColor(state))
                 .frame(width: 22)
-            Text(title).font(.caption.weight(.medium))
+            Text(title).font(.caption.weight(.medium)).fixedSize()
             Spacer()
             Group {
                 switch state {
@@ -490,8 +561,9 @@ struct LocationSetupSheet: View {
                 }
             }
             .font(.caption2)
-            .lineLimit(1)
-            .truncationMode(.middle)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
         }
     }
 
