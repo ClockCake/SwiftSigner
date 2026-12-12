@@ -51,7 +51,8 @@ final class IdeviceDeviceSession: @unchecked Sendable {
     // MARK: - 隧道
 
     /// 建立 RemotePairing 隧道 + RSD 握手
-    func connect(pairingFileURL: URL, host: String, port: UInt16, hostname: String = "SwiftPlumeLocation") throws {
+    func connect(pairingFileURL: URL, port: UInt16) throws {
+        let host = PlumeTunnelSettings.peer
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -62,22 +63,8 @@ final class IdeviceDeviceSession: @unchecked Sendable {
 
         try withUnsafePointer(to: &addr) { ptr in
             try ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
-                try openTunnel(pairingFileURL, address: address, hostname: hostname,
-                               failureStage: "建立设备隧道失败（请确认 LocalDevVPN 已开启并连接 Wi-Fi）")
-            }
-        }
-    }
-
-    func connect(pairingFileURL: URL, endpoint: LocalDeviceEndpoint) throws {
-        guard endpoint.isLocal else {
-            throw IdeviceBridgeError.plain("本机网络地址已变化，请重新检测")
-        }
-        var storage = sockaddr_storage()
-        _ = withUnsafeMutableBytes(of: &storage) { endpoint.address.copyBytes(to: $0) }
-        try withUnsafePointer(to: &storage) { ptr in
-            try ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
                 try openTunnel(pairingFileURL, address: address, hostname: "SwiftPlumeLocation",
-                               failureStage: "本机开发者服务握手失败")
+                               failureStage: "内置 VPN 设备握手失败（\(host):\(port)）")
             }
         }
     }
@@ -321,8 +308,7 @@ final class IdeviceDeviceSession: @unchecked Sendable {
     var isConnected: Bool { false }
     var hasLocationChannel: Bool { false }
 
-    func connect(pairingFileURL: URL, host: String, port: UInt16, hostname: String = "SwiftPlumeLocation") throws { throw Self.unsupported }
-    func connect(pairingFileURL: URL, endpoint: LocalDeviceEndpoint) throws { throw Self.unsupported }
+    func connect(pairingFileURL: URL, port: UInt16) throws { throw Self.unsupported }
     func close() {}
     func isDeveloperImageMounted(preferCryptex: Bool) throws -> Bool { throw Self.unsupported }
     func installCryptexImage(directory: URL) throws { throw Self.unsupported }

@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) NSDate *notBefore;
 /// 证书过期时间（X.509 NotAfter）
 @property (nonatomic, strong) NSDate *notAfter;
+/// 用于与描述文件的 DeveloperCertificates 逐字节匹配的叶证书
+@property (nonatomic, copy) NSData *certificateDER;
 @end
 
 /// zsign C++ 核心引擎与 OpenSSL 证书解析桥接层
@@ -43,8 +45,9 @@ NS_ASSUME_NONNULL_BEGIN
     enableFileSharing:(BOOL)enableFileSharing
            weakInject:(BOOL)weakInject
      entitlementsPath:(nullable NSString *)entitlementsPath
+extensionProvisionPath:(nullable NSString *)extensionProvisionPath
                 error:(NSError * _Nullable * _Nullable)error
-    NS_SWIFT_NAME(signApp(atPath:p12Path:p12Password:provisionPath:bundleID:bundleName:bundleVersion:dylibPath:removeWatchApp:removeExtensions:enableFileSharing:weakInject:entitlementsPath:));
+    NS_SWIFT_NAME(signApp(atPath:p12Path:p12Password:provisionPath:bundleID:bundleName:bundleVersion:dylibPath:removeWatchApp:removeExtensions:enableFileSharing:weakInject:entitlementsPath:extensionProvisionPath:));
 
 /// 从本地 .p12 文件精确读取 X.509 证书到期时间（NotAfter）
 + (nullable NSDate *)extractP12ExpirationDate:(NSString *)p12Path

@@ -87,12 +87,8 @@ jobs:
           echo "display_name=${APP_DISPLAY_NAME}" >> "$GITHUB_OUTPUT"
           echo "已打包产物: ${APP_DISPLAY_NAME} v${APP_VERSION}"
 
-          rm -rf dist_ipa
-          mkdir -p dist_ipa/Payload
-          cp -R "$APP_PATH" dist_ipa/Payload/SwiftSigner.app
-          cd dist_ipa
-          zip -qry ../SwiftSigner-unsigned.ipa Payload
-          ls -lh ../SwiftSigner-unsigned.ipa
+          bash package-ipa.sh
+          ls -lh SwiftSigner-unsigned.ipa
 
       - name: 上传未签名母包至 Workflow Artifacts
         uses: actions/upload-artifact@v4

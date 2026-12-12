@@ -25,6 +25,11 @@
   const provInput = document.getElementById('provInput');
   const provFileName = document.getElementById('provFileName');
   const provTag = document.getElementById('provTag');
+  const includeVpn = document.getElementById('includeVpn');
+  const vpnSlot = document.getElementById('vpnSlot');
+  const vpnInput = document.getElementById('vpnInput');
+  const vpnFileName = document.getElementById('vpnFileName');
+  const vpnTag = document.getElementById('vpnTag');
 
   const provisionPreview = document.getElementById('provisionPreview');
   const previewTeamName = document.getElementById('previewTeamName');
@@ -218,7 +223,8 @@
   }
 
   function refreshSubmitState() {
-    const hasFiles = Boolean(p12Input.files?.[0] && provInput.files?.[0]);
+    const hasFiles = Boolean(p12Input.files?.[0] && provInput.files?.[0] &&
+      (!includeVpn.checked || vpnInput.files?.[0]));
     submitBtn.disabled = isSubmitting || !hasFiles || isProvisionExpired;
   }
 
@@ -289,6 +295,26 @@
 
   // 6. 绑定文件选择与密码可见性事件
   function bindFormEvents() {
+    function updateVpnUpload() {
+      vpnSlot.hidden = !includeVpn.checked;
+      vpnInput.required = includeVpn.checked;
+      if (!includeVpn.checked) vpnInput.value = '';
+      if (vpnInput.files?.[0]?.size > MAX_CERT_BYTES) {
+        vpnInput.value = '';
+        showError('VPN 扩展描述文件超过 5MB 上限，请重新选择。');
+      } else {
+        showError('');
+      }
+      const selected = vpnInput.files?.[0];
+      vpnFileName.textContent = selected?.name || '主应用包名.PlumeTunnel';
+      vpnTag.textContent = selected ? '已选择' : '必填';
+      vpnSlot.classList.toggle('is-selected', Boolean(selected));
+      refreshSubmitState();
+    }
+    includeVpn.addEventListener('change', updateVpnUpload);
+    vpnInput.addEventListener('change', updateVpnUpload);
+    updateVpnUpload();
+
     p12Input.addEventListener('change', () => {
       showError('');
       const file = p12Input.files?.[0];
@@ -420,6 +446,7 @@
 
     const p12File = p12Input.files?.[0];
     const provFile = provInput.files?.[0];
+    const vpnFile = includeVpn.checked && vpnInput.files?.[0];
 
     if (!p12File || !provFile) {
       showError('请先选择 .p12 证书与 .mobileprovision 描述文件。');
@@ -427,6 +454,10 @@
     }
     if (isProvisionExpired) {
       showError('当前所选描述文件已过期，无法执行签名。');
+      return;
+    }
+    if (includeVpn.checked && !vpnFile) {
+      showError('请选择 VPN 扩展描述文件，或关闭「包含内置 VPN」。');
       return;
     }
 
@@ -441,6 +472,7 @@
       const formData = new FormData();
       formData.append('p12', p12File);
       formData.append('provision', provFile);
+      if (vpnFile) formData.append('vpnProvision', vpnFile);
       formData.append('password', passwordInput.value || '');
       const customName = customNameInput.value.trim();
       if (customName) {
@@ -461,12 +493,16 @@
       if (!response.ok || !payload.success) {
         throw new Error(payload.error || `重签失败 (HTTP ${response.status})`);
       }
+      if (vpnFile && !payload.includesVPN) {
+        throw new Error('服务器未签入 VPN 扩展，请先更新网页签名服务。');
+      }
 
       // 渲染签名结果卡片（包含重签使用的最新母包版本号）
       if (resHeadTitle) {
         resHeadTitle.textContent = payload.appVersion
           ? `母包 v${payload.appVersion} 重签完成，准备就绪`
           : '母包重签完成，准备就绪';
+        if (payload.includesVPN) resHeadTitle.textContent = `翎签 v${payload.appVersion} 已签入内置 VPN`;
       }
       resTeamName.textContent = payload.certInfo?.teamName || '-';
       resRemainDays.textContent =

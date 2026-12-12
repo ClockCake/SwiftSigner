@@ -43,6 +43,8 @@ enum SigningServiceError: LocalizedError {
     case incompatibleUpdateProfile
     case unexpectedUpdateVersion(expected: String, actual: String)
     case changedUpdateMetadata
+    case missingTunnelProvision
+    case invalidTunnelPackage
 
     var errorDescription: String? {
         switch self {
@@ -56,6 +58,10 @@ enum SigningServiceError: LocalizedError {
             return "更新包版本不符。目标为 v\(expected)，下载的 IPA 为 v\(actual)，已停止安装。"
         case .changedUpdateMetadata:
             return "重签后的包名、版本号或构建号与更新目标不符，已停止安装。"
+        case .missingTunnelProvision:
+            return "无法读取已安装的内置 VPN 描述文件。请在安装网页使用主包和扩展的描述文件覆盖安装。"
+        case .invalidTunnelPackage:
+            return "更新包缺少匹配的内置 VPN 扩展或签名不符，已停止更新以保留现有 VPN。"
         }
     }
 }
@@ -112,6 +118,7 @@ final class SigningService {
             progressHandler?(.customizing, 0.40)
             let originalMeta = try packager.inspectAppBundle(at: appBundleURL, requireVersionInfo: selfUpdateVersion != nil)
             var entitlementsPath: String?
+            var tunnel: TunnelUpdateSigning?
             if let selfUpdateVersion {
                 guard originalMeta.shortVersion == selfUpdateVersion else {
                     throw SigningServiceError.unexpectedUpdateVersion(expected: selfUpdateVersion, actual: originalMeta.shortVersion)
@@ -119,8 +126,11 @@ final class SigningService {
                 guard let bundleID = options.customBundleID, !bundleID.isEmpty else {
                     throw SigningServiceError.changedUpdateMetadata
                 }
-                entitlementsPath = try Self.prepareUpdateEntitlements(
-                    provisionURL: provisionURL, bundleID: bundleID, workDir: workDir
+                let profile = try ProvisionParser.parse(data: Data(contentsOf: provisionURL))
+                entitlementsPath = try Self.prepareUpdateEntitlements(profile: profile, bundleID: bundleID, workDir: workDir)
+                tunnel = try TunnelUpdateSigning.prepareIfInstalled(
+                    update: originalMeta, workDir: workDir, bundleID: bundleID,
+                    profile: profile, p12URL: p12URL, password: options.p12Password
                 )
             }
 
@@ -161,7 +171,8 @@ final class SigningService {
                 removeExtensions: options.removeExtensions,
                 enableFileSharing: options.enableFileSharing,
                 weakInject: true,
-                entitlementsPath: entitlementsPath
+                entitlementsPath: entitlementsPath,
+                extensionProvisionPath: tunnel?.provisionURL.path
             )
 
             // 重新读取签名后的 Info.plist，确保记录与 manifest.plist 完全对齐
@@ -172,6 +183,7 @@ final class SigningService {
                       finalMeta.buildVersion == originalMeta.buildVersion else {
                     throw SigningServiceError.changedUpdateMetadata
                 }
+                try tunnel?.validateSignedUpdate(finalMeta, mainProvisionURL: provisionURL)
             }
             let resolvedAppName = effectiveName ?? finalMeta.appName
             let resolvedBundleID = effectiveBundleID ?? finalMeta.bundleID
@@ -207,8 +219,7 @@ final class SigningService {
     }
 
     /// 与 Web 首装保持一致，通配符描述文件要展开成当前应用的具体 App ID。
-    private static func prepareUpdateEntitlements(provisionURL: URL, bundleID: String, workDir: URL) throws -> String? {
-        let profile = try ProvisionParser.parse(data: Data(contentsOf: provisionURL))
+    private static func prepareUpdateEntitlements(profile: ProvisionInfo, bundleID: String, workDir: URL) throws -> String? {
         if let embedded = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
             let installed = try ProvisionParser.parse(data: Data(contentsOf: embedded))
             guard installed.teamID == profile.teamID, installed.appIDPrefix == profile.appIDPrefix else {

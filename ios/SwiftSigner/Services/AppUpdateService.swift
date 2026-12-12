@@ -66,7 +66,7 @@ final class AppUpdateService: ObservableObject {
     var currentVersion: String {
         let raw = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return raw.isEmpty ? "1.3.1" : raw
+        return raw.isEmpty ? "1.4" : raw
     }
 
     var currentBundleID: String {

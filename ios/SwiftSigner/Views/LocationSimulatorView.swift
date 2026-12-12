@@ -221,7 +221,6 @@ struct LocationSimulatorView: View {
 
     private var connectionDotColor: Color {
         if service.simulationInterrupted { return .red }
-        if case .failed = service.discoveryState { return .red }
         if !service.hasPairingFile { return .orange }
         if case .failed = service.tunnelState { return .red }
         if case .failed = service.imageState { return .red }

@@ -160,7 +160,8 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
               removeExtensions:NO
              enableFileSharing:NO
                     weakInject:YES
-                   entitlementsPath:nil
+              entitlementsPath:nil
+        extensionProvisionPath:nil
                          error:error];
 }
 
@@ -177,6 +178,7 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
     enableFileSharing:(BOOL)enableFileSharing
            weakInject:(BOOL)weakInject
      entitlementsPath:(nullable NSString *)entitlementsPath
+extensionProvisionPath:(nullable NSString *)extensionProvisionPath
                 error:(NSError * _Nullable * _Nullable)error {
     [self ensureOpenSSLProvidersLoaded];
 
@@ -236,8 +238,9 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
             arrDylibs.push_back(strDylib);
         }
 
-        ZSignAsset signAsset;
-        bool inited = signAsset.Init(
+        // 主包始终在首位。ZSignAsset 持有 OpenSSL 裸指针，直接在列表中构造，避免拷贝。
+        std::list<ZSignAsset> assets(1);
+        bool inited = assets.front().Init(
             "",             // strCertFile（使用 p12 时留空）
             strP12Path,     // strPKeyFile（直接传入 .p12 路径）
             strProvPath,    // strProvFile
@@ -248,9 +251,16 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
             false           // bSingleBinary
         );
 
+        if (inited && extensionProvisionPath.length > 0) {
+            // 扩展必须使用自己的描述文件和 Entitlements。
+            assets.emplace_back();
+            inited = assets.back().Init("", strP12Path, extensionProvisionPath.UTF8String,
+                                        "", strPassword, false, true, false);
+        }
+
         if (!inited) {
             std::string lastErr = ZLog::GetLastError();
-            signAsset.Free();
+            for (auto &asset : assets) asset.Free();
             if (error) {
                 NSString *msg = [self localizedZSignError:lastErr fallback:@"初始化签名证书凭据失败"];
                 *error = [self makeErrorWithCode:1004 message:msg];
@@ -265,22 +275,14 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
         bundle.m_bRemoveUISupportedDevices = true;
 
         std::vector<std::string> arrRemoveDylibs;
-        bool signedOK = bundle.SignFolder(
-            &signAsset,
-            strAppPath,
-            strBundleID,
-            strBundleVer,
-            strBundleName,
-            arrDylibs,
-            arrRemoveDylibs,
-            true,                       // bForce
-            weakInject ? true : false,  // bWeakInject
-            false,                      // bEnableCache
-            false                       // bRemoveProvision
-        );
+        auto sign = [&](auto *credentials) {
+            return bundle.SignFolder(credentials, strAppPath, strBundleID, strBundleVer, strBundleName,
+                                     arrDylibs, arrRemoveDylibs, true, weakInject, false, false);
+        };
+        bool signedOK = assets.size() == 1 ? sign(&assets.front()) : sign(&assets);
 
         std::string signErr = ZLog::GetLastError();
-        signAsset.Free();
+        for (auto &asset : assets) asset.Free();
 
         if (!signedOK) {
             if (error) {
@@ -377,6 +379,10 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
     NSDate *notAfter = [self dateFromASN1Time:X509_get0_notAfter(cert)];
     NSString *subjectCN = [self subjectCNFromCert:cert];
     NSString *serialHex = [self serialHexFromCert:cert];
+    unsigned char *der = nullptr;
+    int derLength = i2d_X509(cert, &der);
+    NSData *certificateDER = derLength > 0 ? [NSData dataWithBytes:der length:(NSUInteger)derLength] : nil;
+    OPENSSL_free(der);
 
     EVP_PKEY_free(pkey);
     X509_free(cert);
@@ -391,11 +397,19 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
         return nil;
     }
 
+    if (!certificateDER) {
+        if (error) {
+            *error = [self makeErrorWithCode:2008 message:@"读取 P12 签名证书失败。"];
+        }
+        return nil;
+    }
+
     ZSignP12Info *info = [[ZSignP12Info alloc] init];
     info.subjectCN = subjectCN;
     info.serialNumber = serialHex;
     info.notBefore = notBefore;
     info.notAfter = notAfter;
+    info.certificateDER = certificateDER;
     return info;
 }
 

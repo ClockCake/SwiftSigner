@@ -12,6 +12,7 @@ struct ProvisionInfo {
     let creationDate: Date
     let expirationDate: Date
     let provisionedDevices: [String]
+    let developerCertificates: [Data]
     let entitlements: [String: Any]
 
     /// 是否为通配符描述文件（以 .* 结尾或为 *）
@@ -32,6 +33,48 @@ struct ProvisionInfo {
             return suffix.isEmpty ? nil : String(suffix)
         }
         return applicationIdentifier
+    }
+
+    /// VPN 更新必须使用同一 P12 和分别授权的父子 App ID。
+    func validateTunnelUpdate(
+        extensionProfile: ProvisionInfo, bundleID: String, certificateDER: Data, now: Date = Date()
+    ) throws {
+        guard !teamID.isEmpty, teamID == extensionProfile.teamID,
+              !appIDPrefix.isEmpty, appIDPrefix == extensionProfile.appIDPrefix,
+              !isWildcard, !extensionProfile.isWildcard,
+              applicationIdentifier == "\(appIDPrefix).\(bundleID)",
+              extensionProfile.applicationIdentifier == "\(applicationIdentifier).PlumeTunnel" else {
+            throw TunnelProvisionError.identity
+        }
+        for profile in [self, extensionProfile] {
+            guard profile.creationDate <= now, now < profile.expirationDate else {
+                throw TunnelProvisionError.validity
+            }
+            let permissions = profile.entitlements["com.apple.developer.networking.networkextension"] as? [String]
+            guard permissions?.contains("packet-tunnel-provider") == true else {
+                throw TunnelProvisionError.entitlement
+            }
+            guard profile.developerCertificates.contains(certificateDER) else {
+                throw TunnelProvisionError.certificate
+            }
+        }
+    }
+}
+
+enum TunnelProvisionError: LocalizedError {
+    case identity, validity, entitlement, certificate
+
+    var errorDescription: String? {
+        switch self {
+        case .identity:
+            return "内置 VPN 更新需要同一团队的显式 App ID。请使用原主包的描述文件，扩展包名须为主包名加 .PlumeTunnel。"
+        case .validity:
+            return "主包或内置 VPN 描述文件不在有效期内。请在安装网页使用两份有效描述文件覆盖安装。"
+        case .entitlement:
+            return "主包和内置 VPN 扩展都需要 Packet Tunnel 权限。请在安装网页使用已授权的描述文件覆盖安装。"
+        case .certificate:
+            return "当前 P12 未获两份描述文件共同授权。请选用原签名证书，或在安装网页用新的双描述文件覆盖安装。"
+        }
     }
 }
 
@@ -99,6 +142,7 @@ final class ProvisionParser {
             creationDate: creationDate,
             expirationDate: expirationDate,
             provisionedDevices: devices,
+            developerCertificates: dict["DeveloperCertificates"] as? [Data] ?? [],
             entitlements: entitlements
         )
     }

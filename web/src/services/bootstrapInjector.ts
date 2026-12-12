@@ -3,10 +3,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
 import plist from 'plist';
+import { ZSignExecutionError } from './zsignRunner';
 
-export interface BootstrapInjectOptions {
+export interface MotherStageOptions {
   motherIpaPath: string;
   stageDir: string;
+  includeTunnel: boolean;
+  embedCert: boolean;
   p12Path: string;
   provisionPath: string;
   password: string;
@@ -15,10 +18,9 @@ export interface BootstrapInjectOptions {
 }
 
 /**
- * 将未签名母包解压至隔离临时目录，并在 Payload/*.app/EmbeddedBootstrapCert/ 中写入 AES-256-GCM 封装的预置证书包
- * 随后交给 zsign 统一计算 CodeResources 签名并重新打包为 IPA，使客户端安装后首次打开即可免导入直接使用该证书
+ * 母包的可选扩展位于 Payload 外。签名前按需装入 PlugIns，交给 zsign 一起封装。
  */
-export async function prepareMotherStageWithEmbeddedCert(opts: BootstrapInjectOptions): Promise<string> {
+export async function prepareMotherStage(opts: MotherStageOptions): Promise<string> {
   await fs.mkdir(opts.stageDir, { recursive: true });
 
   const zip = new AdmZip(opts.motherIpaPath);
@@ -35,8 +37,25 @@ export async function prepareMotherStageWithEmbeddedCert(opts: BootstrapInjectOp
 
   const appBundleDir = path.join(payloadDir, appEntry.name);
 
-  // 确保主 Mach-O 可执行文件具备 0o755 可执行位（防止跨平台解压丢失权限导致真机启动闪退）
   await ensureMainExecutablePermissions(appBundleDir);
+  const archive = path.join(opts.stageDir, 'PlumeTunnel.zip');
+  if (opts.includeTunnel) {
+    const pluginsDir = path.join(appBundleDir, 'PlugIns');
+    try {
+      new AdmZip(archive).extractAllTo(pluginsDir, true, true);
+      const extension = path.join(pluginsDir, 'PlumeTunnel.appex');
+      const info = plist.parse(await fs.readFile(path.join(extension, 'Info.plist'), 'utf8'));
+      if (!info || typeof info !== 'object' || !('CFBundleIdentifier' in info)
+          || info.CFBundleIdentifier !== 'com.swiftsigner.app.PlumeTunnel') {
+        throw new Error('Invalid extension bundle');
+      }
+      await fs.chmod(path.join(extension, 'PlumeTunnel'), 0o755);
+    } catch {
+      throw new ZSignExecutionError('当前母包缺少有效的内置 VPN 扩展，请先同步新版母包。', 503);
+    }
+  }
+  await fs.rm(archive, { force: true });
+  if (!opts.embedCert) return appBundleDir;
 
   // 创建预置证书资源目录（zsign 签名时会自动将其纳入 _CodeSignature/CodeResources 完整性树）
   const embedDir = path.join(appBundleDir, 'EmbeddedBootstrapCert');
@@ -68,30 +87,19 @@ export async function prepareMotherStageWithEmbeddedCert(opts: BootstrapInjectOp
   };
 
   await fs.writeFile(path.join(embedDir, 'bootstrap.json'), JSON.stringify(manifestJson), 'utf8');
-  return opts.stageDir;
+  return appBundleDir;
 }
 
 /**
- * 校验并恢复 .app 主二进制与 Frameworks 动态库的 0o755 可执行权限
+ * 恢复主可执行文件权限，二进制 Info.plist 使用母包默认的同名可执行文件。
  */
 async function ensureMainExecutablePermissions(appBundleDir: string): Promise<void> {
   const infoPlistPath = path.join(appBundleDir, 'Info.plist');
-  try {
-    const raw = await fs.readFile(infoPlistPath, 'utf8');
-    if (raw.includes('<plist')) {
-      const parsed = plist.parse(raw) as Record<string, unknown>;
-      const exeName = typeof parsed.CFBundleExecutable === 'string' ? parsed.CFBundleExecutable : '';
-      if (exeName) {
-        await fs.chmod(path.join(appBundleDir, exeName), 0o755).catch(() => undefined);
-      }
-    }
-  } catch {
-    // 若 Info.plist 为二进制格式，兜底将根目录无扩展名文件赋予可执行权限
-    const files = await fs.readdir(appBundleDir, { withFileTypes: true }).catch(() => []);
-    for (const f of files) {
-      if (f.isFile() && !path.extname(f.name)) {
-        await fs.chmod(path.join(appBundleDir, f.name), 0o755).catch(() => undefined);
-      }
-    }
+  const raw = await fs.readFile(infoPlistPath, 'utf8');
+  let executable = path.basename(appBundleDir, '.app');
+  if (raw.includes('<plist')) {
+    const info = plist.parse(raw) as Record<string, unknown>;
+    if (typeof info.CFBundleExecutable === 'string') executable = path.basename(info.CFBundleExecutable);
   }
+  await fs.chmod(path.join(appBundleDir, executable), 0o755);
 }

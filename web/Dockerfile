@@ -15,7 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
-RUN git clone --depth 1 https://github.com/zhlynn/zsign.git /src/zsign \
+ARG ZSIGN_REV=9299685bab7ef99827e06e5dfda93af747386590
+RUN git init /src/zsign \
+    && git -C /src/zsign fetch --depth 1 https://github.com/zhlynn/zsign.git "${ZSIGN_REV}" \
+    && git -C /src/zsign checkout --detach FETCH_HEAD \
     && make -C /src/zsign/build/linux -j"$(nproc)" \
     && /src/zsign/bin/zsign -v
 
@@ -40,6 +43,7 @@ FROM node:22-bookworm-slim AS runner
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
+    openssl \
     zlib1g \
     && rm -rf /var/lib/apt/lists/*
 

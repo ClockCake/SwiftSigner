@@ -1,91 +1,63 @@
+import dnssd
 import Foundation
-import Network
 
-/// 通过 Bonjour 发现本机 RemotePairing 服务端口（`_remotepairing._tcp`），优先选择回环接口上的服务
+/// 只读取本机注册的 RemotePairing SRV 端口，不连接 Bonjour 返回的地址。
 final class RemotePairingPortDiscovery {
     static let fallbackPort: UInt16 = 49152
-
+    private static let localOnly = UInt32.max // kDNSServiceInterfaceIndexLocalOnly
     private let queue = DispatchQueue(label: "com.swiftsigner.location.rp-discovery")
-    private let done = DispatchSemaphore(value: 0)
-    private var browser: NWBrowser?
-    private var probe: NWConnection?
-    private var probingLoopback = false
-    private var port: UInt16?
-    private var finished = false
+    private var browser: DNSServiceRef?
+    private var resolver: DNSServiceRef?
+    private var completion: CheckedContinuation<UInt16?, Never>?
 
-    /// 同步发现端口（阻塞调用线程，请勿在主线程调用）
-    static func discover(timeout: TimeInterval = 5) -> (port: UInt16, discovered: Bool) {
+    static func discover() async -> UInt16? {
         let worker = RemotePairingPortDiscovery()
-        worker.queue.async { worker.start() }
-        _ = worker.done.wait(timeout: .now() + timeout)
-        return worker.queue.sync {
-            worker.finish()
-            if let port = worker.port {
-                return (port, true)
+        return await withCheckedContinuation { continuation in
+            worker.queue.async {
+                worker.completion = continuation
+                worker.start()
             }
-            return (fallbackPort, false)
         }
     }
 
     private func start() {
-        let params = NWParameters.tcp
-        params.includePeerToPeer = true
-        let browser = NWBrowser(for: .bonjour(type: "_remotepairing._tcp", domain: "local."), using: params)
-        self.browser = browser
-
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let self, !self.finished else { return }
-            let services = results.filter {
-                if case .service = $0.endpoint { return true }
-                return false
-            }
-            let loopback = services.first { $0.interfaces.contains { $0.type == .loopback || $0.name.hasPrefix("lo") } }
-            guard let chosen = loopback ?? services.first else { return }
-            let isLoopback = loopback != nil
-            // 已在探测回环服务时不再切换；已探测非回环服务时，若发现回环服务则切换
-            if self.probe != nil && (self.probingLoopback || !isLoopback) { return }
-            self.probeService(chosen.endpoint, params: params, isLoopback: isLoopback)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let status = DNSServiceBrowse(&browser, 0, Self.localOnly, "_remotepairing._tcp", "local.", {
+            _, flags, _, error, name, type, domain, context in
+            guard let context else { return }
+            let worker = Unmanaged<RemotePairingPortDiscovery>.fromOpaque(context).takeUnretainedValue()
+            guard error == 0 else { worker.finish(nil); return }
+            guard flags & UInt32(kDNSServiceFlagsAdd) != 0, worker.resolver == nil,
+                  let name, let type, let domain else { return }
+            worker.resolve(name: name, type: type, domain: domain)
+        }, context)
+        guard status == 0, let browser, DNSServiceSetDispatchQueue(browser, queue) == 0 else {
+            finish(nil)
+            return
         }
-        browser.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.finish() }
-        }
-        browser.start(queue: queue)
+        // 保持回调上下文存活；服务未公布时用系统常用端口。
+        queue.asyncAfter(deadline: .now() + 2) { self.finish(nil) }
     }
 
-    private func probeService(_ endpoint: NWEndpoint, params: NWParameters, isLoopback: Bool) {
-        probe?.cancel()
-        probingLoopback = isLoopback
-        let connection = NWConnection(to: endpoint, using: params)
-        probe = connection
-
-        let capture: () -> Void = { [weak self, weak connection] in
-            guard let self, let connection, self.probe === connection, !self.finished else { return }
-            if case .hostPort(_, let p) = connection.currentPath?.remoteEndpoint, p.rawValue != 0 {
-                self.port = p.rawValue
-                self.finish()
-            }
+    private func resolve(name: UnsafePointer<CChar>, type: UnsafePointer<CChar>, domain: UnsafePointer<CChar>) {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let status = DNSServiceResolve(&resolver, 0, Self.localOnly, name, type, domain, {
+            _, _, _, error, _, _, port, _, _, context in
+            guard let context else { return }
+            let worker = Unmanaged<RemotePairingPortDiscovery>.fromOpaque(context).takeUnretainedValue()
+            worker.finish(error == 0 && port != 0 ? UInt16(bigEndian: port) : nil)
+        }, context)
+        guard status == 0, let resolver, DNSServiceSetDispatchQueue(resolver, queue) == 0 else {
+            finish(nil)
+            return
         }
-        connection.pathUpdateHandler = { path in
-            if path.status == .satisfied { capture() }
-        }
-        connection.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .ready, .waiting:
-                capture()
-            case .failed:
-                self?.finish()
-            default:
-                break
-            }
-        }
-        connection.start(queue: queue)
     }
 
-    private func finish() {
-        guard !finished else { return }
-        finished = true
-        browser?.cancel()
-        probe?.cancel()
-        done.signal()
+    private func finish(_ port: UInt16?) {
+        guard let completion else { return }
+        self.completion = nil
+        if let resolver { DNSServiceRefDeallocate(resolver) }
+        if let browser { DNSServiceRefDeallocate(browser) }
+        completion.resume(returning: port)
     }
 }

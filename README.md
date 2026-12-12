@@ -33,8 +33,7 @@
   - Web 端对上传的 `.p12` 与 `.mobileprovision` 在重签结束瞬间立即从磁盘物理抹除；临时签名产物 15 分钟自动销毁。
 - **全功能端侧 IPA 重签名**：内置裁剪适配 iOS 沙盒的 `zhlynn/zsign`（C++17）与多架构静态 `OpenSSL 3.6.5`（含 `legacy` 算法支持），配合 `ZIPFoundation` 流式解包打包，支持修改应用名称、Bundle ID、版本号、清理 `Watch` / `PlugIns` 扩展组件及注入 `.dylib` 动态库。
 - **免上传本机回环极速安装**：App 内重签完成的 IPA 无需上传服务器，直接由内置 `Network.framework` 回环服务在手机本地 `127.0.0.1` 流式分发，服务端仅动态返回不到 `1 KB` 的标准 `manifest.plist` 清单即可秒级拉起系统桌面安装，零服务器带宽与磁盘消耗，也无需配置任何中转密钥。
-- **虚拟定位**支持在「定位 → 连接与配对」切换 LocalDevVPN 和直连。翎签默认使用 LocalDevVPN，并记住上次选择。两种方式共用配对凭证，iOS 27+ 可在本机配对，iOS 18~26 可导入 iloader 配对文件。翎签通过 [idevice](https://github.com/jkcoxson/idevice)（MIT）连接系统 RemotePairing 开发者服务，自动下载并挂载开发者镜像（26.4+ 走 Cryptex）。支持地图点选、地点搜索、经纬度输入（WGS-84、GCJ-02、BD-09 自动换算）、收藏与最近、一键还原真实 GPS。设备重启后需重新应用。
-  - 使用直连时，关闭 LocalDevVPN 并允许翎签访问本地网络，再点「检测本机直连」。服务发现只查询本机公布的地址。完成配对后，「设备握手」显示连接端点即表示本次直连成功。如果系统未开放本机服务，可以切回 LocalDevVPN，原有地址与端口设置会保留。
+- **虚拟定位**仅使用翎签内置的本机 VPN。iOS 27+ 可在本机配对，iOS 18~26 可导入 iloader 配对文件。翎签通过 [idevice](https://github.com/jkcoxson/idevice)（MIT）连接系统 RemotePairing 开发者服务，自动下载并挂载开发者镜像（26.4+ 走 Cryptex）。支持地图点选、地点搜索、经纬度输入（WGS-84、GCJ-02、BD-09 自动换算）、收藏与最近、一键还原真实 GPS。设备重启后需重新应用。
 - **App 内自动检查与一键原地覆盖更新**：启动或回到前台自动检查公开 GitHub Releases 最新版本，发现新版本后弹窗提醒并在「设置」显示红点；点击「立即原地更新」自动下载最新母包、使用本地当前证书并保持相同 Bundle ID 端侧重签，再通过本机回环拉起系统覆盖安装，无需卸载、零数据丢失。
 
 ---
@@ -126,11 +125,22 @@ xcodebuild build \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY=""
 
-mkdir -p Payload
-cp -R build/Build/Products/Release-iphoneos/SwiftSigner.app Payload/
-zip -qry ../web/assets/mother.ipa Payload
-rm -rf Payload
+bash package-ipa.sh
+cp SwiftSigner-unsigned.ipa ../web/assets/mother.ipa
 ```
+
+#### 启用内置 VPN 和虚拟定位
+
+应用和 `PlumeTunnel` 扩展由同一个 XcodeGen 工程、同一个版本标签构建。发布的 `SwiftSigner-unsigned.ipa` 在 `Payload/` 旁暂存 `PlumeTunnel.zip`，让旧更新器仍能按单描述文件安装。仅使用 IPA 签名等功能时，网页保持「包含内置 VPN」关闭即可。
+
+1. 在 Apple Developer 后台为主应用及其扩展分别注册显式 App ID。扩展 ID 固定为主包名加 `.PlumeTunnel`。例如主包名为 `com.example.signer` 时，扩展包名为 `com.example.signer.PlumeTunnel`。两个 ID 都启用 Network Extensions，并分别生成包含 `packet-tunnel-provider` 的描述文件。两份文件须属于同一团队、同一 App ID 前缀，授权同一份 P12 签名证书及目标设备。
+2. 首次启用需要更新并重新部署 Web 签名服务。勾选「包含内置 VPN」，上传 P12、主应用和扩展的两份 `.mobileprovision`。网页把扩展装入 `PlugIns/PlumeTunnel.appex` 并分别签名。从旧版升级请用原团队、原包名覆盖安装以保留配对凭证。仅在旧版 App 内更新不会自动获得扩展授权。
+3. 打开「定位 → 连接与配对」，允许本地网络访问并完成配对。点「连接内置 VPN 并检测」，首次按系统提示允许添加 VPN 配置。启用时可能会断开其他 VPN。系统 VPN 状态、设备握手和开发者镜像分开显示。握手成功后，首次应用定位时会按需挂载镜像。
+4. 在该页关闭开关可断开内置 VPN。建议先还原真实 GPS。可在「高级设置」移除翎签自己的 VPN 配置，设备配对文件会保留。
+
+已装入扩展的 App 在后续自动更新时，会使用当前主应用签名证书和已安装扩展的描述文件。扩展描述文件失效、更换签名证书或团队时，请重新准备匹配的两份描述文件。无法保留扩展时更新会停止并说明原因。
+
+扩展只为 `10.7.0.1/32` 设置路由，只回送专用地址之间的 IPv4 TCP 流量，不设置默认路由或 DNS，不接收配对凭证。本机数据包回注属于 [Apple TN3120](https://developer.apple.com/documentation/technotes/tn3120-expected-use-cases-for-network-extension-packet-tunnel-providers) 列出的不受支持用法。不同系统版本的兼容性以真机完成设备握手和定位操作为准。
 
 ---
 
@@ -139,7 +149,7 @@ rm -rf Payload
 > **前置要求**：苹果 `itms-services://` OTA 安装协议强制要求服务器配置受信任的 **HTTPS 完整证书链（`fullchain.pem`）**，不支持自签名证书或纯 HTTP。
 
 #### 1. 使用 Docker 一键构建部署（推荐）
-`web/Dockerfile` 已内置从源码编译最新版 `zsign` 的完整环境：
+`web/Dockerfile` 固定了支持多描述文件的 zsign 版本。升级现有服务时请重新构建镜像并启动新容器。
 
 ```bash
 cd web
@@ -158,7 +168,7 @@ docker run -d \
 > 服务启动后会自动从 `GITHUB_REPO` 的 GitHub Releases 拉取最新版本未签名母包保存至 `assets/mother.ipa`，并在后续发布新版本（如 `v1.0.2`）时自动把旧版本（如 `v1.0.1`）替换掉，只保留最新版本供用户在线重签。如需进一步实现“发布瞬间秒级同步”，可在 GitHub 仓库 `Settings -> Webhooks` 中添加回调地址 `https://sign.yourdomain.com/api/release/sync`（事件勾选 `Releases`）。
 
 #### 2. 本地 Node.js 环境运行
-需确保服务器 `PATH` 中已安装 `zsign` 可执行文件，且 Node.js 版本 `>= 20`：
+手动部署需要 Node.js `>= 20`，并在服务器 `PATH` 中提供支持重复 `-m` 参数的 [zsign](https://github.com/zhlynn/zsign/tree/9299685bab7ef99827e06e5dfda93af747386590) 及 OpenSSL 3 命令行工具。
 
 ```bash
 cd web
@@ -182,7 +192,7 @@ npm start
 | `GET /api/health` | 服务与最新母包就绪探针 | 返回 `{ ok, motherIpaReady, ttlSeconds, release }` |
 | `GET /api/release` | 当前母包版本与同步状态 | 返回当前生效母包版本号、发布时间、体积与 GitHub 同步状态 |
 | `POST /api/release/sync` | 手动检查更新 / GitHub Webhook | 立即检查 GitHub Latest Release 并在发现新版本时原子替换旧母包 |
-| `POST /api/sign` | 网页上传证书现场重签母包 | `multipart/form-data`: `p12`、`provision`、`password`、`customName`（可选）；单 IP 限流 5 次/分钟 |
+| `POST /api/sign` | 网页上传证书现场重签母包 | `multipart/form-data` 支持 `p12`、`provision`、`password`、`customName`（可选）和 `vpnProvision`（使用虚拟定位时必填）。单 IP 限流 5 次/分钟 |
 | `GET /dl/local/:payload/manifest.plist` | App 内免上传本地回环安装清单 | 零落盘无状态生成指向手机本机 `http://127.0.0.1:<port>/<token>/app.ipa` 的 `manifest.plist` |
 | `GET /dl/:token/manifest.plist` | 网页重签母包 OTA 安装清单 | `application/xml`，严格转义元数据，15 分钟后返回 `404` |
 | `GET /dl/:token/app.ipa` | 网页重签母包临时 IPA 下载 | `application/octet-stream`，原生支持 HTTP `Range` 断点续传 |

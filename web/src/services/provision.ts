@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs/promises';
 import plist, { type PlistObject } from 'plist';
 
@@ -13,6 +15,8 @@ export interface ParsedProvision {
   isWildcard: boolean;
   bundleId: string;
   signingEntitlements?: PlistObject;
+  supportsPacketTunnel: boolean;
+  developerCertificates: Buffer[];
   creationDate: Date;
   expirationDate: Date;
   remainingDays: number;
@@ -127,6 +131,7 @@ export async function parseAndValidateProvision(filePath: string, defaultBundleI
   }
 
   const devices = Array.isArray(parsed.ProvisionedDevices) ? parsed.ProvisionedDevices.length : 0;
+  const networkExtensions = entitlements['com.apple.developer.networking.networkextension'];
 
   return {
     name,
@@ -137,9 +142,70 @@ export async function parseAndValidateProvision(filePath: string, defaultBundleI
     isWildcard,
     bundleId,
     signingEntitlements,
+    supportsPacketTunnel: Array.isArray(networkExtensions) && networkExtensions.includes('packet-tunnel-provider'),
+    developerCertificates: Array.isArray(parsed.DeveloperCertificates)
+      ? parsed.DeveloperCertificates.filter(Buffer.isBuffer) : [],
     creationDate,
     expirationDate,
     remainingDays,
     provisionedDeviceCount: devices,
   };
+}
+
+/** 只读取 P12 的公开证书，密码走标准输入。OpenSSL 3 的 legacy provider 兼容旧版 P12。 */
+export function readSigningCertificate(p12Path: string, password: string): Promise<X509Certificate> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('openssl', [
+      'pkcs12', '-legacy', '-in', p12Path, '-clcerts', '-nokeys', '-passin', 'stdin',
+    ], { timeout: 10_000 }, (err, output) => {
+      if (err?.code === 'ENOENT') {
+        reject(new ProvisionValidationError('服务器需要安装 OpenSSL 3 才能校验内置 VPN 的签名证书。', 500));
+        return;
+      }
+      const pem = output.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+      if (err || pem?.length !== 1) {
+        reject(new ProvisionValidationError('请检查 P12 密码，并确保文件仅含一份签名证书及其私钥。'));
+        return;
+      }
+      try {
+        resolve(new X509Certificate(pem[0]));
+      } catch {
+        reject(new ProvisionValidationError('无法解析 P12 中的签名证书。'));
+      }
+    });
+    // 子进程提前退出时由上面的回调统一处理。
+    child.stdin?.on('error', () => {}).end(password + '\n');
+  });
+}
+
+export function validateTunnelProfiles(
+  app: ParsedProvision,
+  tunnel: ParsedProvision,
+  certificate: Pick<X509Certificate, 'raw' | 'validFrom' | 'validTo'>
+): void {
+  if (app.isWildcard || tunnel.isWildcard || !app.applicationIdentifier.includes('.')) {
+    throw new ProvisionValidationError('内置 VPN 要求主应用与扩展均使用显式 App ID。');
+  }
+  if (!app.teamId || app.teamId !== tunnel.teamId ||
+      tunnel.applicationIdentifier !== `${app.applicationIdentifier}.PlumeTunnel`) {
+    throw new ProvisionValidationError(
+      `请使用同一团队和 App ID 前缀签发的扩展描述文件，扩展包名应为 ${app.bundleId}.PlumeTunnel。`
+    );
+  }
+  if (!app.supportsPacketTunnel || !tunnel.supportsPacketTunnel) {
+    throw new ProvisionValidationError('请为主应用和扩展同时开启 Network Extensions 并重新生成含 Packet Tunnel 权限的描述文件。');
+  }
+  const now = Date.now();
+  if (now < Date.parse(certificate.validFrom) || now >= Date.parse(certificate.validTo)) {
+    throw new ProvisionValidationError('P12 签名证书尚未生效或已过期，请更换有效证书。');
+  }
+  const der = certificate.raw;
+  for (const profile of [app, tunnel]) {
+    if (profile.creationDate.getTime() > now || profile.expirationDate.getTime() <= now) {
+      throw new ProvisionValidationError(`${profile.bundleId} 的描述文件尚未生效或已过期。`);
+    }
+    if (!profile.developerCertificates.some((cert) => cert.equals(der))) {
+      throw new ProvisionValidationError(`${profile.bundleId} 的描述文件未授权当前 P12 签名证书。`);
+    }
+  }
 }

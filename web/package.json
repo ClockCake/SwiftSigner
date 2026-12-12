@@ -1,6 +1,6 @@
 {
   "name": "swiftsigner-web",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "SwiftSigner 在线证书重签母包分发与免上传本地 OTA 清单服务",
   "private": true,
   "scripts": {
