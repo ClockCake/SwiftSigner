@@ -11,12 +11,12 @@ export interface ZSignExecOptions {
   p12Path: string;
   password: string;
   provisionPath: string;
-  vpnProvisionPath?: string;
   appBundleDir: string;
   motherIpaPathForCheck: string;
   outputIpaPath: string;
   targetBundleId: string;
   signingEntitlements?: PlistObject;
+  extensionEntitlements?: PlistObject;
   customAppName?: string;
 }
 
@@ -123,14 +123,16 @@ export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void>
       opts.targetBundleId,
     ];
 
-    if (opts.vpnProvisionPath) {
-      // zsign 的 -e 会覆盖所有子包权限。双签只传两份显式 ID 的描述文件，各自提取权限。
-      args.push('-m', opts.vpnProvisionPath);
-    } else if (opts.signingEntitlements) {
+    if (opts.signingEntitlements) {
       // 与本次请求上传的描述文件一起清理，也避免把权限文件打进 IPA。
       const entitlementsPath = `${opts.provisionPath}.entitlements.plist`;
       await fs.writeFile(entitlementsPath, plist.build(opts.signingEntitlements), { mode: 0o600 });
       args.push('-e', entitlementsPath);
+      if (opts.extensionEntitlements) {
+        const extensionPath = `${opts.provisionPath}.extension.plist`;
+        await fs.writeFile(extensionPath, plist.build(opts.extensionEntitlements), { mode: 0o600 });
+        args.push('--extension-entitlements', extensionPath);
+      }
     }
 
     const trimmedName = opts.customAppName?.trim();
@@ -150,8 +152,12 @@ export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void>
           windowsHide: true,
         },
         (error, stdout, stderr) => {
+          const combined = `${stdout || ''}\n${stderr || ''}`;
+          if (opts.extensionEntitlements && /(?:unrecognized|unknown|invalid) option.*extension-entitlements/i.test(combined)) {
+            reject(new ZSignExecutionError('服务器的 zsign 尚不支持单文件签入 VPN，请重新构建 Web 镜像。', 500));
+            return;
+          }
           if (error) {
-            const combined = `${stdout || ''}\n${stderr || ''}`;
             const code = (error as NodeJS.ErrnoException).code ?? null;
             const killed = Boolean((error as { killed?: boolean }).killed);
             reject(mapZSignErrorOutput(combined, code, killed));
@@ -166,13 +172,14 @@ export async function runZSignOnMotherIpa(opts: ZSignExecOptions): Promise<void>
     if (!stat || stat.size === 0) {
       throw new ZSignExecutionError('签名未生成有效的 IPA 文件，请核对证书与密码是否正确。', 500);
     }
-    if (opts.vpnProvisionPath) {
-      // 老版本 CLI 可能忽略重复的 -m，避免向用户分发签名不匹配的 IPA。
+    if (opts.extensionEntitlements) {
+      // 两个包的签名权限不同，但必须嵌入同一份原始描述文件。
       const extension = path.join(opts.appBundleDir, 'PlugIns', 'PlumeTunnel.appex');
-      for (const [dir, profile] of [[opts.appBundleDir, opts.provisionPath], [extension, opts.vpnProvisionPath]]) {
+      const profile = await fs.readFile(opts.provisionPath);
+      for (const dir of [opts.appBundleDir, extension]) {
         const embedded = await fs.readFile(path.join(dir, 'embedded.mobileprovision')).catch(() => null);
-        if (!embedded?.equals(await fs.readFile(profile))) {
-          throw new ZSignExecutionError('主应用或 VPN 扩展的签名描述文件不匹配，请检查服务器的 zsign 多描述文件支持。', 500);
+        if (!embedded?.equals(profile)) {
+          throw new ZSignExecutionError('主应用或 VPN 扩展的签名描述文件不匹配，请检查服务器的 zsign 版本。', 500);
         }
       }
     }

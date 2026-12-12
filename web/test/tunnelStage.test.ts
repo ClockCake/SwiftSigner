@@ -7,7 +7,7 @@ import AdmZip from 'adm-zip';
 import plist from 'plist';
 import { prepareMotherStage } from '../src/services/bootstrapInjector';
 
-test('仅在双签时装入内置 VPN，打包目录始终不含扩展压缩包', async (t) => {
+test('仅在描述文件授权时装入内置 VPN，打包目录始终不含扩展压缩包', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'swiftsigner-stage-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const motherIpaPath = path.join(dir, 'mother.ipa');

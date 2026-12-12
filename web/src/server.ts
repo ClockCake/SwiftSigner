@@ -38,6 +38,7 @@ export function createApp(): express.Express {
     res.json({
       ok: true,
       motherIpaReady: releaseStatus.ready,
+      defaultBundleId: config.defaultBundleId,
       ttlSeconds: Math.floor(config.tokenTtlMs / 1000),
       release: releaseStatus,
     });

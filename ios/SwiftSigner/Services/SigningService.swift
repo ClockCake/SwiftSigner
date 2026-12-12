@@ -59,7 +59,7 @@ enum SigningServiceError: LocalizedError {
         case .changedUpdateMetadata:
             return "重签后的包名、版本号或构建号与更新目标不符，已停止安装。"
         case .missingTunnelProvision:
-            return "无法读取已安装的内置 VPN 描述文件。请在安装网页使用主包和扩展的描述文件覆盖安装。"
+            return "无法读取已安装的内置 VPN 描述文件。请使用已授权的通配符描述文件更新，或在安装网页重新签名。"
         case .invalidTunnelPackage:
             return "更新包缺少匹配的内置 VPN 扩展或签名不符，已停止更新以保留现有 VPN。"
         }
@@ -118,6 +118,7 @@ final class SigningService {
             progressHandler?(.customizing, 0.40)
             let originalMeta = try packager.inspectAppBundle(at: appBundleURL, requireVersionInfo: selfUpdateVersion != nil)
             var entitlementsPath: String?
+            var extensionEntitlementsPath: String?
             var tunnel: TunnelUpdateSigning?
             if let selfUpdateVersion {
                 guard originalMeta.shortVersion == selfUpdateVersion else {
@@ -127,11 +128,19 @@ final class SigningService {
                     throw SigningServiceError.changedUpdateMetadata
                 }
                 let profile = try ProvisionParser.parse(data: Data(contentsOf: provisionURL))
-                entitlementsPath = try Self.prepareUpdateEntitlements(profile: profile, bundleID: bundleID, workDir: workDir)
+                try Self.validateUpdateProfile(profile, bundleID: bundleID)
                 tunnel = try TunnelUpdateSigning.prepareIfInstalled(
                     update: originalMeta, workDir: workDir, bundleID: bundleID,
-                    profile: profile, p12URL: p12URL, password: options.p12Password
+                    profile: profile, mainProvisionURL: provisionURL, p12URL: p12URL, password: options.p12Password
                 )
+                if profile.isWildcard {
+                    let main = try profile.wildcardEntitlements(bundleID: bundleID, target: tunnel == nil ? .app : .vpnApp)
+                    entitlementsPath = try Self.writeEntitlements(main, to: workDir.appendingPathComponent("update-entitlements.plist"))
+                    if tunnel != nil {
+                        let vpn = try profile.wildcardEntitlements(bundleID: bundleID + ".PlumeTunnel", target: .vpnExtension)
+                        extensionEntitlementsPath = try Self.writeEntitlements(vpn, to: workDir.appendingPathComponent("tunnel-entitlements.plist"))
+                    }
+                }
             }
 
             let trimmedName = options.customAppName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,7 +181,8 @@ final class SigningService {
                 enableFileSharing: options.enableFileSharing,
                 weakInject: true,
                 entitlementsPath: entitlementsPath,
-                extensionProvisionPath: tunnel?.provisionURL.path
+                extensionProvisionPath: tunnel?.provisionURL.path,
+                extensionEntitlementsPath: extensionEntitlementsPath
             )
 
             // 重新读取签名后的 Info.plist，确保记录与 manifest.plist 完全对齐
@@ -218,42 +228,19 @@ final class SigningService {
         }.value
     }
 
-    /// 与 Web 首装保持一致，通配符描述文件要展开成当前应用的具体 App ID。
-    private static func prepareUpdateEntitlements(profile: ProvisionInfo, bundleID: String, workDir: URL) throws -> String? {
+    private static func validateUpdateProfile(_ profile: ProvisionInfo, bundleID: String) throws {
         if let embedded = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
             let installed = try ProvisionParser.parse(data: Data(contentsOf: embedded))
             guard installed.teamID == profile.teamID, installed.appIDPrefix == profile.appIDPrefix else {
                 throw SigningServiceError.incompatibleUpdateProfile
             }
         }
-        let appID = "\(profile.appIDPrefix).\(bundleID)"
-        if !profile.isWildcard {
-            guard profile.applicationIdentifier == appID else {
-                throw SigningServiceError.incompatibleUpdateProfile
-            }
-            return nil
-        }
-        guard !profile.appIDPrefix.isEmpty, profile.entitlements["application-identifier"] != nil,
-              appID.hasPrefix(profile.applicationIdentifier.dropLast()) else {
+        guard profile.allows(bundleID: bundleID) else {
             throw SigningServiceError.incompatibleUpdateProfile
         }
-        var entitlements = profile.entitlements
-        entitlements["application-identifier"] = appID
-        if let groups = entitlements["keychain-access-groups"] as? [String] {
-            var resolved: [String] = []
-            for group in groups {
-                let identifier: String
-                if group.hasSuffix("*") {
-                    guard appID.hasPrefix(group.dropLast()) else { continue }
-                    identifier = appID
-                } else {
-                    identifier = group
-                }
-                if !resolved.contains(identifier) { resolved.append(identifier) }
-            }
-            entitlements["keychain-access-groups"] = resolved
-        }
-        let url = workDir.appendingPathComponent("update-entitlements.plist")
+    }
+
+    private static func writeEntitlements(_ entitlements: [String: Any], to url: URL) throws -> String {
         let data = try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0)
         try data.write(to: url)
         return url.path

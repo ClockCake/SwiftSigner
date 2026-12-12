@@ -214,7 +214,7 @@ struct LocationSetupSheet: View {
             Label("当前安装包未包含内置 VPN", systemImage: "exclamationmark.triangle")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.orange)
-            Text("虚拟定位需要 VPN 扩展。请在翎签安装网页勾选「包含内置 VPN」，用同一证书及两份具有 Packet Tunnel 权限的描述文件覆盖安装。")
+            Text("请在翎签安装网页上传 P12 和一份带有 Packet Tunnel 权限的通配符描述文件，确认签署结果包含内置 VPN 后覆盖安装。缺少该权限或只授权主应用时，网页只签署主应用，无法使用虚拟定位。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let bundleID = Bundle.main.bundleIdentifier {

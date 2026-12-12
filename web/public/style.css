@@ -643,6 +643,27 @@ p code {
   border-color: var(--accent);
 }
 
+.signing-scope {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 0.82rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+
+.signing-scope[data-state="full"] {
+  color: var(--success);
+}
+
+.signing-scope[data-state="limited"] {
+  color: var(--warning);
+}
+
+.signing-scope[data-state="invalid"] {
+  color: var(--danger);
+}
+
 /* 描述文件即时预览面板 */
 .cert-preview {
   margin-top: 12px;

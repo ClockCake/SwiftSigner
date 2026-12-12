@@ -162,6 +162,7 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
                     weakInject:YES
               entitlementsPath:nil
         extensionProvisionPath:nil
+     extensionEntitlementsPath:nil
                          error:error];
 }
 
@@ -179,6 +180,7 @@ static NSString * const kZSignErrorDomain = @"com.swiftsigner.zsign";
            weakInject:(BOOL)weakInject
      entitlementsPath:(nullable NSString *)entitlementsPath
 extensionProvisionPath:(nullable NSString *)extensionProvisionPath
+extensionEntitlementsPath:(nullable NSString *)extensionEntitlementsPath
                 error:(NSError * _Nullable * _Nullable)error {
     [self ensureOpenSSLProvidersLoaded];
 
@@ -252,10 +254,24 @@ extensionProvisionPath:(nullable NSString *)extensionProvisionPath
         );
 
         if (inited && extensionProvisionPath.length > 0) {
-            // 扩展必须使用自己的描述文件和 Entitlements。
             assets.emplace_back();
             inited = assets.back().Init("", strP12Path, extensionProvisionPath.UTF8String,
-                                        "", strPassword, false, true, false);
+                                        extensionEntitlementsPath.UTF8String ?: "", strPassword, false, true, false);
+            if (inited && extensionEntitlementsPath.length > 0) {
+                // zsign 逐个按 Bundle ID 匹配签名资产。使用展开后的签名 ID 做匹配，保留原始 CMS 数据。
+                for (auto &asset : assets) {
+                    jvalue entitlements;
+                    if (!entitlements.read_plist(asset.m_strEntitleData)) {
+                        inited = false;
+                        break;
+                    }
+                    asset.m_strApplicationId = entitlements["application-identifier"].as_cstr();
+                    if (asset.m_strApplicationId.empty() || asset.m_strApplicationId.find('*') != std::string::npos) {
+                        inited = false;
+                        break;
+                    }
+                }
+            }
         }
 
         if (!inited) {

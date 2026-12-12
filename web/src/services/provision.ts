@@ -3,6 +3,9 @@ import { X509Certificate } from 'node:crypto';
 import fs from 'node:fs/promises';
 import plist, { type PlistObject } from 'plist';
 
+const networkExtensionKey = 'com.apple.developer.networking.networkextension';
+const packetTunnel = 'packet-tunnel-provider';
+
 /**
  * 服务端解析后的 .mobileprovision 关键信息
  */
@@ -14,6 +17,7 @@ export interface ParsedProvision {
   applicationIdentifier: string;
   isWildcard: boolean;
   bundleId: string;
+  entitlements: PlistObject;
   signingEntitlements?: PlistObject;
   supportsPacketTunnel: boolean;
   developerCertificates: Buffer[];
@@ -131,7 +135,7 @@ export async function parseAndValidateProvision(filePath: string, defaultBundleI
   }
 
   const devices = Array.isArray(parsed.ProvisionedDevices) ? parsed.ProvisionedDevices.length : 0;
-  const networkExtensions = entitlements['com.apple.developer.networking.networkextension'];
+  const networkExtensions = entitlements[networkExtensionKey];
 
   return {
     name,
@@ -141,8 +145,9 @@ export async function parseAndValidateProvision(filePath: string, defaultBundleI
     applicationIdentifier,
     isWildcard,
     bundleId,
+    entitlements,
     signingEntitlements,
-    supportsPacketTunnel: Array.isArray(networkExtensions) && networkExtensions.includes('packet-tunnel-provider'),
+    supportsPacketTunnel: Array.isArray(networkExtensions) && networkExtensions.includes(packetTunnel),
     developerCertificates: Array.isArray(parsed.DeveloperCertificates)
       ? parsed.DeveloperCertificates.filter(Buffer.isBuffer) : [],
     creationDate,
@@ -178,34 +183,53 @@ export function readSigningCertificate(p12Path: string, password: string): Promi
   });
 }
 
-export function validateTunnelProfiles(
-  app: ParsedProvision,
-  tunnel: ParsedProvision,
+interface SharedTunnelEntitlements {
+  app: PlistObject;
+  extension: PlistObject;
+}
+
+/** 一份文件无法同时授权两个包时，仅签主应用。 */
+export function tunnelEntitlementsForProfile(app: ParsedProvision): SharedTunnelEntitlements | undefined {
+  if (!app.isWildcard || !app.supportsPacketTunnel) return undefined;
+
+  const appId = app.signingEntitlements?.['application-identifier'];
+  if (typeof appId !== 'string' || !app.teamId) {
+    throw new ProvisionValidationError('描述文件缺少有效的 App ID 或团队标识。');
+  }
+  const extensionId = `${appId}.PlumeTunnel`;
+  const prefix = app.applicationIdentifier.slice(0, -1);
+  if (!appId.startsWith(prefix) || !extensionId.startsWith(prefix) || appId.includes('*')) {
+    throw new ProvisionValidationError('通配符授权范围必须同时覆盖主应用和 VPN 扩展。');
+  }
+  const extension: PlistObject = {
+    'application-identifier': extensionId,
+    [networkExtensionKey]: [packetTunnel],
+  };
+  const team = app.entitlements['com.apple.developer.team-identifier'];
+  if (typeof team === 'string') extension['com.apple.developer.team-identifier'] = team;
+  const groups = app.entitlements['keychain-access-groups'];
+  if (Array.isArray(groups) && groups.some(group => typeof group === 'string' &&
+      (group === extensionId || (group.endsWith('*') && extensionId.startsWith(group.slice(0, -1)))))) {
+    extension['keychain-access-groups'] = [extensionId];
+  }
+  return {
+    app: { ...app.signingEntitlements, [networkExtensionKey]: [packetTunnel] },
+    extension,
+  };
+}
+
+export function validateTunnelCertificate(
+  profile: ParsedProvision,
   certificate: Pick<X509Certificate, 'raw' | 'validFrom' | 'validTo'>
 ): void {
-  if (app.isWildcard || tunnel.isWildcard || !app.applicationIdentifier.includes('.')) {
-    throw new ProvisionValidationError('内置 VPN 要求主应用与扩展均使用显式 App ID。');
-  }
-  if (!app.teamId || app.teamId !== tunnel.teamId ||
-      tunnel.applicationIdentifier !== `${app.applicationIdentifier}.PlumeTunnel`) {
-    throw new ProvisionValidationError(
-      `请使用同一团队和 App ID 前缀签发的扩展描述文件，扩展包名应为 ${app.bundleId}.PlumeTunnel。`
-    );
-  }
-  if (!app.supportsPacketTunnel || !tunnel.supportsPacketTunnel) {
-    throw new ProvisionValidationError('请为主应用和扩展同时开启 Network Extensions 并重新生成含 Packet Tunnel 权限的描述文件。');
-  }
   const now = Date.now();
   if (now < Date.parse(certificate.validFrom) || now >= Date.parse(certificate.validTo)) {
     throw new ProvisionValidationError('P12 签名证书尚未生效或已过期，请更换有效证书。');
   }
-  const der = certificate.raw;
-  for (const profile of [app, tunnel]) {
-    if (profile.creationDate.getTime() > now || profile.expirationDate.getTime() <= now) {
-      throw new ProvisionValidationError(`${profile.bundleId} 的描述文件尚未生效或已过期。`);
-    }
-    if (!profile.developerCertificates.some((cert) => cert.equals(der))) {
-      throw new ProvisionValidationError(`${profile.bundleId} 的描述文件未授权当前 P12 签名证书。`);
-    }
+  if (profile.creationDate.getTime() > now || profile.expirationDate.getTime() <= now) {
+    throw new ProvisionValidationError(`${profile.bundleId} 的描述文件尚未生效或已过期。`);
+  }
+  if (!profile.developerCertificates.some((cert) => cert.equals(certificate.raw))) {
+    throw new ProvisionValidationError(`${profile.bundleId} 的描述文件未授权当前 P12 签名证书。`);
   }
 }

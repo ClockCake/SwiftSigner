@@ -130,7 +130,7 @@
 
             <!-- MobileProvision 上传块 -->
             <div class="upload-slot" id="provSlot">
-              <input type="file" id="provInput" name="provision" accept=".mobileprovision,.provisionprofile" class="sr-only" required />
+              <input type="file" id="provInput" name="provision" accept=".mobileprovision,.provisionprofile" class="sr-only" aria-describedby="signingScope" required />
               <label for="provInput" class="upload-card">
                 <div class="upload-card__icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -140,39 +140,14 @@
                   </svg>
                 </div>
                 <div class="upload-card__content">
-                  <span class="upload-card__label">主应用描述文件</span>
+                  <span class="upload-card__label">描述文件</span>
                   <span class="upload-card__filename" id="provFileName">点击选择 .mobileprovision</span>
                 </div>
                 <span class="upload-card__tag" id="provTag">必填</span>
               </label>
             </div>
 
-            <label for="includeVpn" class="embed-switch-card">
-              <div class="embed-switch-card__body">
-                <div class="embed-switch-card__title-row">
-                  <span class="embed-switch-card__title">包含内置 VPN</span>
-                  <span class="embed-badge">可选</span>
-                </div>
-                <p>虚拟定位需要内置 VPN。关闭后仍可使用 IPA 签名等功能。开启后请额外上传 VPN 扩展描述文件，主应用和扩展须使用同一签名证书，且两个显式 App ID 均需具备 Packet Tunnel 权限。</p>
-              </div>
-              <input type="checkbox" id="includeVpn" class="switch-checkbox" aria-controls="vpnSlot" />
-            </label>
-            <div class="upload-slot" id="vpnSlot" hidden>
-              <input type="file" id="vpnInput" name="vpnProvision" accept=".mobileprovision,.provisionprofile" class="sr-only" />
-              <label for="vpnInput" class="upload-card">
-                <div class="upload-card__icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-                    <path d="m9 12 2 2 4-4"></path>
-                  </svg>
-                </div>
-                <div class="upload-card__content">
-                  <span class="upload-card__label">VPN 扩展描述文件</span>
-                  <span class="upload-card__filename" id="vpnFileName">主应用包名.PlumeTunnel</span>
-                </div>
-                <span class="upload-card__tag" id="vpnTag">必填</span>
-              </label>
-            </div>
+            <p id="signingScope" class="signing-scope" role="status">只需一份描述文件。带 VPN 权限的通配符描述文件可同时签署主应用和 VPN 扩展。描述文件没有 VPN 权限时，只签署主应用，虚拟定位不可用。</p>
           </div>
 
           <!-- 客户端实时预解析描述文件预览面板 -->
@@ -183,7 +158,7 @@
             </div>
             <dl class="cert-preview__meta">
               <div>
-                <dt>证书类型</dt>
+                <dt>App ID 类型</dt>
                 <dd id="previewScopeType">通配符</dd>
               </div>
               <div>
@@ -294,6 +269,7 @@
           </div>
           <div>
             <h3 id="resHeadTitle">母包重签完成，准备就绪</h3>
+            <p id="resSigningScope"></p>
             <p>点击下方按钮后，在系统弹窗中确认“安装”，返回手机桌面查看安装进度。</p>
           </div>
         </div>

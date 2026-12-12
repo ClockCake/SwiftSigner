@@ -25,11 +25,8 @@
   const provInput = document.getElementById('provInput');
   const provFileName = document.getElementById('provFileName');
   const provTag = document.getElementById('provTag');
-  const includeVpn = document.getElementById('includeVpn');
-  const vpnSlot = document.getElementById('vpnSlot');
-  const vpnInput = document.getElementById('vpnInput');
-  const vpnFileName = document.getElementById('vpnFileName');
-  const vpnTag = document.getElementById('vpnTag');
+  const signingScope = document.getElementById('signingScope');
+  const defaultScopeHint = signingScope.textContent;
 
   const provisionPreview = document.getElementById('provisionPreview');
   const previewTeamName = document.getElementById('previewTeamName');
@@ -55,13 +52,15 @@
 
   const resultSection = document.getElementById('resultSection');
   const resHeadTitle = document.getElementById('resHeadTitle');
+  const resSigningScope = document.getElementById('resSigningScope');
   const otaInstallLink = document.getElementById('otaInstallLink');
   const resTeamName = document.getElementById('resTeamName');
   const resRemainDays = document.getElementById('resRemainDays');
   const resBundleId = document.getElementById('resBundleId');
   const resLinkCountdown = document.getElementById('resLinkCountdown');
 
-  let isProvisionExpired = false;
+  let provisionInfo = null;
+  let defaultBundleId = '';
   let isSubmitting = false;
   let isSyncingRelease = false;
   let countdownTimer = null;
@@ -169,6 +168,8 @@
       const resp = await fetch('/api/health', { cache: 'no-store' });
       if (!resp.ok) return;
       const data = await resp.json();
+      defaultBundleId = data.defaultBundleId;
+      updateSigningScope();
       renderReleaseStatus(data?.release || null, data?.motherIpaReady);
     } catch {
       // 忽略离线探针异常
@@ -222,10 +223,42 @@
     errorAlert.hidden = false;
   }
 
+  function bundleIdMismatch() {
+    return provisionInfo?.isWildcard && defaultBundleId &&
+      !defaultBundleId.startsWith(provisionInfo.bundlePattern.slice(0, -1));
+  }
+
   function refreshSubmitState() {
-    const hasFiles = Boolean(p12Input.files?.[0] && provInput.files?.[0] &&
-      (!includeVpn.checked || vpnInput.files?.[0]));
-    submitBtn.disabled = isSubmitting || !hasFiles || isProvisionExpired;
+    submitBtn.disabled = isSubmitting || !p12Input.files?.[0] || !provisionInfo ||
+      provisionInfo.diffMs <= 0 || bundleIdMismatch();
+  }
+
+  function updateSigningScope() {
+    refreshSubmitState();
+    const profile = provisionInfo;
+    if (!profile || profile.diffMs <= 0) {
+      delete signingScope.dataset.state;
+      signingScope.textContent = defaultScopeHint;
+      return;
+    }
+    if (bundleIdMismatch()) {
+      signingScope.dataset.state = 'invalid';
+      signingScope.textContent = `描述文件的授权范围「${profile.bundlePattern}」不包含主应用「${defaultBundleId}」，请更换描述文件。`;
+      return;
+    }
+
+    const pending = profile.isWildcard && profile.bundlePattern !== '*' && !defaultBundleId;
+    const condition = pending ? '待服务器确认主应用包名匹配后，' : '';
+    if (profile.isWildcard && profile.supportsPacketTunnel) {
+      signingScope.dataset.state = 'full';
+      signingScope.textContent = `已检测到 VPN 权限。${condition}将自动签署主应用和内置 VPN 扩展。`;
+    } else {
+      const reason = !profile.supportsPacketTunnel
+        ? '描述文件缺少 VPN 权限（packet-tunnel-provider）。'
+        : '显式 App ID 无法同时覆盖 VPN 扩展。';
+      signingScope.dataset.state = 'limited';
+      signingScope.textContent = `${reason}${condition}只签署主应用，虚拟定位不可用。`;
+    }
   }
 
   // 5. 浏览器端预解析 .mobileprovision 内的 XML Plist（零上传即可秒看有效期并拦截过期证书）
@@ -271,8 +304,10 @@
     const dict = parseXmlPlistDict(rootDict);
     const teamName = dict.TeamName || dict.Name || '未知团队';
     const expDate = dict.ExpirationDate ? new Date(dict.ExpirationDate) : null;
-    const appId = dict.Entitlements?.['application-identifier'] || '*';
+    const appId = dict.Entitlements?.['application-identifier'];
+    if (!appId) throw new Error('描述文件缺少 application-identifier。');
     const isWildcard = appId === '*' || appId.endsWith('.*');
+    const permissions = dict.Entitlements?.['com.apple.developer.networking.networkextension'];
     const deviceCount = Array.isArray(dict.ProvisionedDevices) ? dict.ProvisionedDevices.length : 0;
 
     if (!expDate || Number.isNaN(expDate.getTime())) {
@@ -288,48 +323,26 @@
       diffMs,
       remainDays,
       isWildcard,
-      appId,
+      supportsPacketTunnel: Array.isArray(permissions) && permissions.includes('packet-tunnel-provider'),
+      bundlePattern: appId.slice(appId.indexOf('.') + 1),
       deviceCount,
     };
   }
 
   // 6. 绑定文件选择与密码可见性事件
   function bindFormEvents() {
-    function updateVpnUpload() {
-      vpnSlot.hidden = !includeVpn.checked;
-      vpnInput.required = includeVpn.checked;
-      if (!includeVpn.checked) vpnInput.value = '';
-      if (vpnInput.files?.[0]?.size > MAX_CERT_BYTES) {
-        vpnInput.value = '';
-        showError('VPN 扩展描述文件超过 5MB 上限，请重新选择。');
-      } else {
-        showError('');
-      }
-      const selected = vpnInput.files?.[0];
-      vpnFileName.textContent = selected?.name || '主应用包名.PlumeTunnel';
-      vpnTag.textContent = selected ? '已选择' : '必填';
-      vpnSlot.classList.toggle('is-selected', Boolean(selected));
-      refreshSubmitState();
-    }
-    includeVpn.addEventListener('change', updateVpnUpload);
-    vpnInput.addEventListener('change', updateVpnUpload);
-    updateVpnUpload();
-
     p12Input.addEventListener('change', () => {
       showError('');
+      resultSection.hidden = true;
       const file = p12Input.files?.[0];
-      if (!file) {
+      if (!file || file.size > MAX_CERT_BYTES) {
+        if (file) {
+          p12Input.value = '';
+          showError('P12 证书文件超过 5MB 上限，请检查是否选错文件。');
+        }
         p12Slot.classList.remove('is-selected');
         p12FileName.textContent = '点击选择 .p12 文件';
         p12Tag.textContent = '必填';
-        refreshSubmitState();
-        return;
-      }
-
-      if (file.size > MAX_CERT_BYTES) {
-        p12Input.value = '';
-        p12Slot.classList.remove('is-selected');
-        showError('P12 证书文件超过 5MB 上限，请检查是否选错文件。');
         refreshSubmitState();
         return;
       }
@@ -342,22 +355,20 @@
 
     provInput.addEventListener('change', async () => {
       showError('');
-      isProvisionExpired = false;
+      resultSection.hidden = true;
+      provisionInfo = null;
+      updateSigningScope();
       provSlot.classList.remove('is-selected', 'is-expired');
       provisionPreview.hidden = true;
+      provTag.textContent = '必填';
 
       const file = provInput.files?.[0];
-      if (!file) {
+      if (!file || file.size > MAX_CERT_BYTES) {
+        if (file) {
+          provInput.value = '';
+          showError('描述文件超过 5MB 上限，请检查是否选错文件。');
+        }
         provFileName.textContent = '点击选择 .mobileprovision';
-        provTag.textContent = '必填';
-        refreshSubmitState();
-        return;
-      }
-
-      if (file.size > MAX_CERT_BYTES) {
-        provInput.value = '';
-        showError('描述文件超过 5MB 上限，请检查是否选错文件。');
-        refreshSubmitState();
         return;
       }
 
@@ -365,14 +376,15 @@
 
       try {
         const info = await inspectProvisionFileClientSide(file);
+        if (file !== provInput.files?.[0]) return;
+        provisionInfo = info;
         previewTeamName.textContent = info.teamName;
-        previewScopeType.textContent = info.isWildcard ? '通配符证书' : '显式 App ID';
+        previewScopeType.textContent = info.isWildcard ? '通配符' : '显式 App ID';
         previewExpDate.textContent = info.expDate.toLocaleDateString('zh-CN');
         previewDeviceCount.textContent = info.deviceCount > 0 ? `${info.deviceCount} 台 UDID` : '企业 / 不限';
 
         previewStatusBadge.className = 'cert-preview__badge';
         if (info.diffMs <= 0) {
-          isProvisionExpired = true;
           provSlot.classList.add('is-expired');
           provTag.textContent = '已过期';
           previewStatusBadge.classList.add('cert-preview__badge--expired');
@@ -391,12 +403,13 @@
 
         provisionPreview.hidden = false;
       } catch (err) {
+        if (file !== provInput.files?.[0]) return;
         provSlot.classList.add('is-expired');
-        isProvisionExpired = true;
+        provTag.textContent = '无效';
         showError(err instanceof Error ? err.message : '描述文件解析失败。');
       }
 
-      refreshSubmitState();
+      updateSigningScope();
     });
 
     togglePwdBtn.addEventListener('click', () => {
@@ -446,18 +459,21 @@
 
     const p12File = p12Input.files?.[0];
     const provFile = provInput.files?.[0];
-    const vpnFile = includeVpn.checked && vpnInput.files?.[0];
 
     if (!p12File || !provFile) {
       showError('请先选择 .p12 证书与 .mobileprovision 描述文件。');
       return;
     }
-    if (isProvisionExpired) {
+    if (!provisionInfo) {
+      showError('请先选择可正常解析的描述文件。');
+      return;
+    }
+    if (provisionInfo.diffMs <= 0) {
       showError('当前所选描述文件已过期，无法执行签名。');
       return;
     }
-    if (includeVpn.checked && !vpnFile) {
-      showError('请选择 VPN 扩展描述文件，或关闭「包含内置 VPN」。');
+    if (bundleIdMismatch()) {
+      showError(signingScope.textContent);
       return;
     }
 
@@ -472,7 +488,6 @@
       const formData = new FormData();
       formData.append('p12', p12File);
       formData.append('provision', provFile);
-      if (vpnFile) formData.append('vpnProvision', vpnFile);
       formData.append('password', passwordInput.value || '');
       const customName = customNameInput.value.trim();
       if (customName) {
@@ -493,17 +508,13 @@
       if (!response.ok || !payload.success) {
         throw new Error(payload.error || `重签失败 (HTTP ${response.status})`);
       }
-      if (vpnFile && !payload.includesVPN) {
-        throw new Error('服务器未签入 VPN 扩展，请先更新网页签名服务。');
-      }
 
       // 渲染签名结果卡片（包含重签使用的最新母包版本号）
-      if (resHeadTitle) {
-        resHeadTitle.textContent = payload.appVersion
-          ? `母包 v${payload.appVersion} 重签完成，准备就绪`
-          : '母包重签完成，准备就绪';
-        if (payload.includesVPN) resHeadTitle.textContent = `翎签 v${payload.appVersion} 已签入内置 VPN`;
-      }
+      const version = payload.appVersion ? ` v${payload.appVersion}` : '';
+      resHeadTitle.textContent = `翎签${version} 重签完成`;
+      resSigningScope.textContent = payload.includesVPN
+        ? '已签署主应用和内置 VPN 扩展。'
+        : '仅签署了主应用，虚拟定位不可用。';
       resTeamName.textContent = payload.certInfo?.teamName || '-';
       resRemainDays.textContent =
         typeof payload.certInfo?.remainingDays === 'number'

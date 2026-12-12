@@ -9,7 +9,8 @@ import { prepareMotherStage } from '../services/bootstrapInjector';
 import { generateDownloadToken, registerArtifact } from '../services/cleanup';
 import { buildItmsServicesUrl } from '../services/manifest';
 import {
-  parseAndValidateProvision, ProvisionValidationError, readSigningCertificate, validateTunnelProfiles,
+  parseAndValidateProvision, ProvisionValidationError, readSigningCertificate,
+  tunnelEntitlementsForProfile, validateTunnelCertificate,
 } from '../services/provision';
 import { ensureLatestMotherIpaReady } from '../services/releaseSync';
 import { ensureMotherIpaExists, runZSignOnMotherIpa, ZSignExecutionError } from '../services/zsignRunner';
@@ -52,14 +53,14 @@ const certUpload = multer({
   }),
   limits: {
     fileSize: config.maxCertFileSizeBytes,
-    files: 3,
+    files: 2,
     fields: 8,
   },
 });
 
 /**
  * POST /api/sign
- * 上传 P12、密码及主应用描述文件后重签母包。使用虚拟定位时还需上传 VPN 扩展描述文件。
+ * 仅接收一份描述文件，由服务端根据实际授权决定是否签入内置 VPN。
  */
 signRouter.post(
   '/sign',
@@ -67,7 +68,6 @@ signRouter.post(
   certUpload.fields([
     { name: 'p12', maxCount: 1 },
     { name: 'provision', maxCount: 1 },
-    { name: 'vpnProvision', maxCount: 1 },
   ]),
   async (req, res) => {
     let stageDir: string | undefined;
@@ -89,7 +89,6 @@ signRouter.post(
       const files = (req.files || {}) as Record<string, Express.Multer.File[]>;
       const p12File = files.p12?.[0];
       const provisionFile = files.provision?.[0];
-      const vpnProvisionFile = files.vpnProvision?.[0];
 
       if (!p12File || !provisionFile) {
         await cleanSensitiveTempDirs();
@@ -111,9 +110,8 @@ signRouter.post(
         return;
       }
 
-      if ([provisionFile, vpnProvisionFile].some((file) =>
-        file && !['.mobileprovision', '.provisionprofile'].includes(path.extname(file.originalname).toLowerCase())
-      )) {
+      const provisionExt = path.extname(provisionFile.originalname).toLowerCase();
+      if (!['.mobileprovision', '.provisionprofile'].includes(provisionExt)) {
         await cleanSensitiveTempDirs();
         res.status(400).json({
           success: false,
@@ -133,14 +131,13 @@ signRouter.post(
       // 1. 解析并校验 .mobileprovision 是否过期、识别通配符或显式 Bundle ID
       const provInfo = await parseAndValidateProvision(provisionFile.path, config.defaultBundleId);
       const targetBundleId = provInfo.bundleId;
+      const sharedEntitlements = tunnelEntitlementsForProfile(provInfo);
+      const includesVPN = Boolean(sharedEntitlements);
       let expirationDate = provInfo.expirationDate;
-      if (vpnProvisionFile) {
-        const tunnel = await parseAndValidateProvision(vpnProvisionFile.path, `${targetBundleId}.PlumeTunnel`);
+      if (sharedEntitlements) {
         const certificate = await readSigningCertificate(p12File.path, password);
-        validateTunnelProfiles(provInfo, tunnel, certificate);
-        expirationDate = new Date(Math.min(
-          expirationDate.getTime(), tunnel.expirationDate.getTime(), Date.parse(certificate.validTo)
-        ));
+        validateTunnelCertificate(provInfo, certificate);
+        expirationDate = new Date(Math.min(expirationDate.getTime(), Date.parse(certificate.validTo)));
       }
 
       // 校验并确保最新未签名母包已就绪（若本地尚未拉取则自动向 GitHub Release 同步最新版）
@@ -149,12 +146,12 @@ signRouter.post(
 
       const baseUrl = resolvePublicBaseUrl(req);
 
-      // 2. 装入已授权的可选扩展。是否预置证书独立于 VPN 开关。
+      // 2. 按授权装入扩展，预置证书仍由用户单独选择。
       stageDir = path.join(config.tempRootDir, 'uploads', `stage_${crypto.randomUUID()}`);
       const appBundleDir = await prepareMotherStage({
         motherIpaPath: activeMotherIpaPath,
         stageDir,
-        includeTunnel: Boolean(vpnProvisionFile),
+        includeTunnel: includesVPN,
         embedCert: shouldEmbedCert,
         p12Path: p12File.path,
         provisionPath: provisionFile.path,
@@ -175,12 +172,12 @@ signRouter.post(
           p12Path: p12File.path,
           password,
           provisionPath: provisionFile.path,
-          vpnProvisionPath: vpnProvisionFile?.path,
           appBundleDir,
           motherIpaPathForCheck: activeMotherIpaPath,
           outputIpaPath,
           targetBundleId,
-          signingEntitlements: provInfo.signingEntitlements,
+          signingEntitlements: sharedEntitlements?.app ?? provInfo.signingEntitlements,
+          extensionEntitlements: sharedEntitlements?.extension,
           customAppName: customNameRaw ? appTitle : undefined,
         });
       } catch (signErr) {
@@ -211,7 +208,7 @@ signRouter.post(
         manifestUrl,
         appVersion: activeMotherVersion,
         embeddedInApp: shouldEmbedCert,
-        includesVPN: Boolean(vpnProvisionFile),
+        includesVPN,
         certInfo: {
           teamName: provInfo.teamName,
           expirationDate: expirationDate.toISOString(),

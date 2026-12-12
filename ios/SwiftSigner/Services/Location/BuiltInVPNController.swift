@@ -71,7 +71,7 @@ final class BuiltInVPNController: ObservableObject {
     /// 仅由用户操作触发。首次保存时系统会要求用户批准添加 VPN 配置。
     func connect() async throws {
         guard isInstalled else {
-            throw IdeviceBridgeError.plain("当前安装包未包含内置 VPN。请在签名网页勾选「包含内置 VPN」，提供主包和扩展描述文件后覆盖安装。")
+            throw IdeviceBridgeError.plain("当前安装包未包含内置 VPN。请在翎签安装网页使用带有 Packet Tunnel 权限的通配符描述文件重新签名，确认包含内置 VPN 后覆盖安装。")
         }
         try await refresh()
         let current = manager ?? NETunnelProviderManager()
@@ -99,7 +99,7 @@ final class BuiltInVPNController: ObservableObject {
             if isConnected { return }
             if status == .invalid || (status == .disconnected && tick >= 5) {
                 try await connection.fetchLastDisconnectError()
-                throw IdeviceBridgeError.plain("内置 VPN 启动失败，请检查 VPN 配置及两份描述文件的 Network Extension 权限。")
+                throw IdeviceBridgeError.plain("内置 VPN 启动失败，请检查 VPN 配置及主应用和扩展的 Packet Tunnel 权限。")
             }
         }
         connection.stopVPNTunnel()

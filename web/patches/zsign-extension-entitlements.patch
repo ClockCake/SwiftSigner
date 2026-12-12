@@ -1,0 +1,60 @@
+diff --git a/src/zsign.cpp b/src/zsign.cpp
+--- a/src/zsign.cpp
++++ b/src/zsign.cpp
+@@ -37,2 +37,3 @@
+ 	{"entitlements", required_argument, NULL, 'e'},
++	{"extension-entitlements", required_argument, NULL, 'X'},
+ 	{"icon", required_argument, NULL, 'I'},
+@@ -136,2 +137,3 @@
+ 	ZLog::Print("-e, --entitlements\tNew entitlements to change.\n");
++	ZLog::Print("    --extension-entitlements\tSeparate extension entitlements for one wildcard profile and -e.\n");
+ 	ZLog::Print("-I, --icon\t\tPath to new app icon to replace the primary icon. (PNG format)\n");
+@@ -191,2 +193,3 @@
+ 	string strEntitleFile;
++	string strExtensionEntitleFile;
+ 	string strIconFile;
+@@ -236,2 +239,5 @@
+ 			break;
++		case 'X':
++			strExtensionEntitleFile = ZFile::GetFullPath(optarg);
++			break;
+ 		case 'I':
+@@ -457,2 +463,9 @@
+ 	bool bRet;
++	const bool sharedProfile = !strExtensionEntitleFile.empty();
++	if (sharedProfile) {
++		if (arrProvFiles.size() != 1 || strEntitleFile.empty()) {
++			return usage();
++		}
++		arrProvFiles.push_back(strProvFile);
++	}
+ 	if (arrProvFiles.size() > 1) {
+@@ -460,7 +473,23 @@
+ 		for (const string& provFile : arrProvFiles) {
+-			zsaList.push_back(ZSignAsset());
+-			if (!zsaList.back().Init(strCertFile, strPKeyFile, provFile, strEntitleFile, strPassword, bAdhoc, bSHA256Only, false)) {
+-				ZLog::ErrorV(">>> Failed to init provision: %s\n", provFile.c_str());
+-				zsaList.pop_back();
+-			}
++			const string& entitleFile = sharedProfile && !zsaList.empty() ? strExtensionEntitleFile : strEntitleFile;
++			zsaList.emplace_back();
++			ZSignAsset& asset = zsaList.back();
++			if (!asset.Init(strCertFile, strPKeyFile, provFile, entitleFile, strPassword, bAdhoc, bSHA256Only, false)) {
++				ZLog::ErrorV(">>> Failed to init provision: %s\n", provFile.c_str());
++				return -1;
++			}
++			if (sharedProfile) {
++				// SignNode selects each asset by concrete ID. Keep the original CMS bytes untouched.
++				jvalue entitlements;
++				if (!entitlements.read_plist(asset.m_strEntitleData) || !entitlements.has("application-identifier")) {
++					return -1;
++				}
++				const string appID = entitlements["application-identifier"];
++				const string& pattern = asset.m_strApplicationId;
++				if (pattern.empty() || pattern.back() != '*' || appID.empty() || appID.find('*') != string::npos ||
++					appID.find(pattern.substr(0, pattern.size() - 1)) != 0) {
++					return -1;
++				}
++				asset.m_strApplicationId = appID;
++			}
+ 		}

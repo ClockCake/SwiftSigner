@@ -16,9 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src
 ARG ZSIGN_REV=9299685bab7ef99827e06e5dfda93af747386590
+COPY patches/zsign-extension-entitlements.patch /src/
 RUN git init /src/zsign \
     && git -C /src/zsign fetch --depth 1 https://github.com/zhlynn/zsign.git "${ZSIGN_REV}" \
     && git -C /src/zsign checkout --detach FETCH_HEAD \
+    && git -C /src/zsign apply /src/zsign-extension-entitlements.patch \
     && make -C /src/zsign/build/linux -j"$(nproc)" \
     && /src/zsign/bin/zsign -v
 
